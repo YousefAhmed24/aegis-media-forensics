@@ -40,6 +40,39 @@ docker compose up --build
 
 No API keys are required. On first startup, the worker automatically downloads the FP32 ONNX weights from `Neg4w4tt/aegis-forensics-models` and caches them in the persistent `model_cache` volume. You can optionally pass `HF_TOKEN` in your environment if you hit Hugging Face rate limits or swap in a private mirror via `HF_MODEL_REPO`.
 
+## Single-Container Mode (No Redis or PostgreSQL Required)
+
+To deploy Aegis as a single live website (e.g., **Hugging Face Spaces Docker**, Render, Railway, or Fly.io) or run it locally with only Python 3.11 + `ffmpeg`, enable `STANDALONE_MODE=1`. This switches persistence to SQLite (`/data/aegis.db`) and runs the exact same inference & `ML-DSA-65` signing pipeline on an embedded background worker thread — keeping `docker-compose.yml` unchanged for full multi-service deployments.
+
+```bash
+docker build -t aegis-forensics ./backend
+docker run --rm -p 7860:7860 \
+  -e PORT=7860 \
+  -e STANDALONE_MODE=1 \
+  -e TRUST_PROXY_HEADERS=1 \
+  -e MAX_UPLOAD_MB=50 \
+  -e RATE_LIMIT_PER_MIN=10 \
+  -v aegis_models:/models \
+  -v aegis_keys:/keys \
+  -v aegis_data:/data \
+  aegis-forensics
+```
+
+*Note: On public hosts, allocate at least 2–4 GB RAM for FP32 `Wav2Vec2-base` + MediaPipe inference. In standalone mode, jobs execute sequentially on one embedded worker.*
+
+## Upload Limits, Rate Limiting & Config
+
+| Env Variable | Default | Purpose |
+| --- | --- | --- |
+| `STANDALONE_MODE` | `0` | Set `1` to run single-container mode (SQLite + embedded worker thread) without Redis or PostgreSQL. |
+| `PORT` | `8000` | Listening port used by `uvicorn` inside the container. |
+| `MAX_UPLOAD_MB` | `50` | Maximum allowed upload size per request; enforced via `Content-Length` pre-check and streaming byte cap (`413 Payload Too Large`). |
+| `RATE_LIMIT_PER_MIN` | `10` | Sliding-window `POST /v1/analyze` cap per client IP (`429 Too Many Requests` with `Retry-After`). Set `0` to disable. |
+| `MAX_QUEUE_DEPTH` | `20` | Maximum pending jobs before returning `503 Service Unavailable` (`Retry-After: 10`). Set `0` to disable. |
+| `TRUST_PROXY_HEADERS` | `0` | Set `1` only behind a trusted reverse proxy (HF Spaces, Render, Railway, nginx) to read `X-Forwarded-For` / `X-Real-IP`. |
+| `POSTGRES_PASSWORD` | `aegis_dev_password` | Override default Postgres password in `docker-compose.yml` before exposing services. |
+| `DATABASE_URL` | mode-dependent | `postgresql://...` in compose mode, or `sqlite:////data/aegis.db` in standalone mode. |
+
 ## Subject-Disjoint Model Evaluation
 
 | Modality | Architecture | Size | Dataset | Test AUC | Test EER |
@@ -58,7 +91,8 @@ No API keys are required. On first startup, the worker automatically downloads t
 | Method & Path | Description |
 | --- | --- |
 | `GET /v1/health` | Liveness check returning `{"status": "ok"}`. |
-| `POST /v1/analyze` | Accepts `multipart/form-data` with field `file`. Returns `202 Accepted` with `job_id`, `status: "queued"`, and `media_sha256`. |
+| `GET /v1/limits` | Returns active `max_upload_mb`, `rate_limit_per_min`, `max_queue_depth`, and `mode` (`compose` or `standalone`). |
+| `POST /v1/analyze` | Accepts `multipart/form-data` with field `file`. Returns `202 Accepted` with `job_id`, `status: "queued"`, and `media_sha256` (`400` invalid/empty, `413` too large, `429` rate-limited, `503` queue full). |
 | `GET /v1/status/{job_id}` | Returns current state (`queued`, `processing`, `failed`, or `completed` with full `report` and `pqc_signature`). Falls back to PostgreSQL after Redis TTL expiry. |
 | `GET /v1/verify/{report_id}` | Re-verifies the stored NIST FIPS 204 `ML-DSA-65` signature against the canonical PostgreSQL payload and returns `signature_valid`. |
 
@@ -71,16 +105,17 @@ aegis-media-forensics/
     ├── Dockerfile                # Python 3.11-slim + ffmpeg + libsndfile1
     ├── requirements.txt          # FastAPI, ONNX Runtime, MediaPipe, OpenCV, cryptography>=48
     └── app/
-        ├── main.py               # FastAPI REST endpoints & static UI mount
+        ├── main.py               # FastAPI REST endpoints, limits & static UI mount
+        ├── limiter.py            # Streaming upload size cap & sliding-window rate limiter
         ├── static/               # Web UI (HTML, CSS, vanilla JS + Chart.js)
-        ├── worker.py             # Redis queue consumer & pipeline orchestrator
+        ├── worker.py             # Shared forensics pipeline & Redis queue consumer
         ├── model_loader.py       # One-time HF Hub download & caching
         ├── demuxer.py            # FFmpeg frame (2 FPS) & audio (16 kHz mono) extractor
         ├── vision_engine.py      # MediaPipe face cropping + EfficientNet-B2 ONNX
         ├── audio_engine.py       # 3.0s sliding window + Wav2Vec2-base ONNX
         ├── fusion.py             # 4-state late fusion + flagged timestamp extraction
         ├── pqc_signer.py         # NIST FIPS 204 ML-DSA-65 keygen, sign, and verify
-        └── db.py                 # PostgreSQL forensic_reports persistence
+        └── db.py                 # PostgreSQL / SQLite forensic_reports persistence
 ```
 
 ## Post-Quantum Chain of Custody & Data Handling

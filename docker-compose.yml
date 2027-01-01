@@ -8,7 +8,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: aegis
-      POSTGRES_PASSWORD: aegis_dev_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aegis_dev_password}
       POSTGRES_DB: aegis_forensics
     volumes:
       - pg_data:/var/lib/postgresql/data
@@ -25,9 +25,13 @@ services:
       - "8000:8000"
     environment:
       REDIS_URL: redis://redis:6379/0
-      DATABASE_URL: postgresql://aegis:aegis_dev_password@postgres:5432/aegis_forensics
+      DATABASE_URL: postgresql://aegis:${POSTGRES_PASSWORD:-aegis_dev_password}@postgres:5432/aegis_forensics
       HF_MODEL_REPO: Neg4w4tt/aegis-forensics-models
       HF_TOKEN: ${HF_TOKEN:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-10}
+      MAX_QUEUE_DEPTH: ${MAX_QUEUE_DEPTH:-20}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
     volumes:
       - model_cache:/models
       - upload_data:/uploads
@@ -44,7 +48,7 @@ services:
     command: [ "python", "-m", "app.worker" ]
     environment:
       REDIS_URL: redis://redis:6379/0
-      DATABASE_URL: postgresql://aegis:aegis_dev_password@postgres:5432/aegis_forensics
+      DATABASE_URL: postgresql://aegis:${POSTGRES_PASSWORD:-aegis_dev_password}@postgres:5432/aegis_forensics
       HF_MODEL_REPO: Neg4w4tt/aegis-forensics-models
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:

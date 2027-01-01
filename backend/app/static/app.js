@@ -48,6 +48,8 @@
     audioChart: null,
     lastBundle: null,
     lastReportId: null,
+    maxUploadMb: 50,
+    rateLimitPerMin: 10,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -74,6 +76,7 @@
     analyzeBtn: $("analyzeBtn"),
     analyzeBtnLabel: $("analyzeBtnLabel"),
     newAnalysisBtn: $("newAnalysisBtn"),
+    limitsNote: $("limitsNote"),
 
     previewPlaceholder: $("previewPlaceholder"),
     videoPreview: $("videoPreview"),
@@ -307,6 +310,26 @@
     }
   }
 
+  async function loadLimits() {
+    try {
+      const res = await fetch("/v1/limits", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (typeof data.max_upload_mb === "number" && data.max_upload_mb > 0) {
+        state.maxUploadMb = data.max_upload_mb;
+      }
+      if (typeof data.rate_limit_per_min === "number" && data.rate_limit_per_min >= 0) {
+        state.rateLimitPerMin = data.rate_limit_per_min;
+      }
+      const parts = [`Max ${state.maxUploadMb} MB`];
+      if (state.rateLimitPerMin > 0) parts.push(`${state.rateLimitPerMin} uploads/min`);
+      parts.push("files purged after inference");
+      els.limitsNote.textContent = `${parts.join(" · ")}.`;
+    } catch {
+      // Keep default display text when limits endpoint isn't reachable
+    }
+  }
+
   /* -------------------- Upload & Local Preview -------------------- */
   function showUploadError(msg) {
     if (!msg) {
@@ -352,6 +375,16 @@
     if (!ALLOWED_ALL.has(ext)) {
       showUploadError(
         `Unsupported file type "${ext || "unknown"}". Allowed: ${[...ALLOWED_ALL].join(", ")}.`
+      );
+      return;
+    }
+    if (file.size === 0) {
+      showUploadError("Selected file is empty (0 B).");
+      return;
+    }
+    if (file.size > state.maxUploadMb * 1024 * 1024) {
+      showUploadError(
+        `File is ${formatBytes(file.size)}, exceeding the ${state.maxUploadMb} MB upload limit.`
       );
       return;
     }
@@ -466,7 +499,16 @@
         if (xhr.status >= 200 && xhr.status < 300 && body && body.job_id) {
           resolve(body);
         } else {
-          reject(new Error((body && body.detail) || `Upload failed (HTTP ${xhr.status})`));
+          const retryAfter = xhr.getResponseHeader("Retry-After");
+          let msg = (body && body.detail) || `Upload failed (HTTP ${xhr.status})`;
+          if (xhr.status === 413 && !(body && body.detail)) {
+            msg = `File exceeds the maximum upload size of ${state.maxUploadMb} MB.`;
+          } else if (xhr.status === 429 && retryAfter && !msg.includes("Try again")) {
+            msg = `${msg} Try again in ${retryAfter}s.`;
+          } else if (xhr.status === 503 && retryAfter && !msg.includes("retry")) {
+            msg = `${msg} Retry in ${retryAfter}s.`;
+          }
+          reject(new Error(msg));
         }
       };
 
@@ -1254,6 +1296,7 @@
   /* -------------------- Init -------------------- */
   bindEvents();
   checkHealth();
+  loadLimits();
 
   const params = new URLSearchParams(window.location.search);
   const verifyParam = params.get("verify");
