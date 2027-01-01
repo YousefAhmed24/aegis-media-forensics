@@ -1,0 +1,182 @@
+# How to Run Aegis Media Forensics Gateway
+
+There are three ways to run Aegis depending on your setup:
+
+1. [Option 1: Docker Compose (Recommended — Full 4-Service Stack)](#option-1-docker-compose-recommended)
+2. [Option 2: Single-Container Docker (`STANDALONE_MODE=1`)](#option-2-single-container-docker)
+3. [Option 3: Without Docker (Python 3.11 + FFmpeg)](#option-3-without-docker-python-311--ffmpeg)
+
+No API keys are required for any option. On first startup, Aegis automatically downloads the FP32 ONNX models (~409 MB total) from [`Neg4w4tt/aegis-forensics-models`](https://huggingface.co/Neg4w4tt/aegis-forensics-models) and caches them locally.
+
+> Want to understand what Aegis does and how it works? Read [README.md](./README.md).
+
+---
+
+## Option 1: Docker Compose (Recommended)
+
+Runs the full 4-service stack (`api`, `worker`, `redis`, `postgres`) with zero manual dependency installation.
+
+**Prerequisite:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running) or Docker Engine with Docker Compose.
+
+```bash
+git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
+cd aegis-media-forensics
+docker compose up --build
+```
+
+Open:
+- **Web UI:** http://localhost:8000
+- **API Docs (Swagger):** http://localhost:8000/docs
+- **Health Check:** http://localhost:8000/v1/health
+- **Active Limits:** http://localhost:8000/v1/limits
+
+To stop the stack:
+```bash
+docker compose down
+```
+
+---
+
+## Option 2: Single-Container Docker
+
+Runs everything inside **one** container using SQLite (`/data/aegis.db`) and an embedded background worker thread — no Redis or PostgreSQL needed. Best for lightweight local runs or deploying to single-container hosts like **Hugging Face Spaces (Docker)**, **Render**, **Railway**, or **Fly.io**.
+
+### PowerShell (Windows)
+```powershell
+git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
+cd aegis-media-forensics
+
+docker build -t aegis-forensics ./backend
+docker run --rm -p 7860:7860 `
+  -e PORT=7860 `
+  -e STANDALONE_MODE=1 `
+  -e TRUST_PROXY_HEADERS=1 `
+  -e MAX_UPLOAD_MB=50 `
+  -e RATE_LIMIT_PER_MIN=10 `
+  -v aegis_models:/models `
+  -v aegis_keys:/keys `
+  -v aegis_data:/data `
+  aegis-forensics
+```
+
+### Bash (macOS / Linux)
+```bash
+git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
+cd aegis-media-forensics
+
+docker build -t aegis-forensics ./backend
+docker run --rm -p 7860:7860 \
+  -e PORT=7860 \
+  -e STANDALONE_MODE=1 \
+  -e TRUST_PROXY_HEADERS=1 \
+  -e MAX_UPLOAD_MB=50 \
+  -e RATE_LIMIT_PER_MIN=10 \
+  -v aegis_models:/models \
+  -v aegis_keys:/keys \
+  -v aegis_data:/data \
+  aegis-forensics
+```
+
+Open **http://localhost:7860**.
+
+*Notes:*
+- Allocate at least **2–4 GB RAM** on cloud hosts for FP32 `Wav2Vec2-base` + MediaPipe inference.
+- In standalone mode, jobs execute sequentially on one embedded worker thread.
+
+---
+
+## Option 3: Without Docker (Python 3.11 + FFmpeg)
+
+Use this if you don't want to install Docker. Runs in `STANDALONE_MODE=1` with SQLite and the embedded worker thread.
+
+### Prerequisites
+- **Python 3.11** (required — pinned packages such as `mediapipe==0.10.18` and `numpy<2.0.0` are built for Python 3.11, not 3.13/3.14)
+- **`ffmpeg`** available on your `PATH`:
+  - **Windows:** `winget install Gyan.FFmpeg`
+  - **macOS:** `brew install ffmpeg`
+  - **Ubuntu / Debian:** `sudo apt update && sudo apt install -y ffmpeg libsndfile1`
+
+*(Verify both with `python3.11 --version` or `py -3.11 --version` and `ffmpeg -version`.)*
+
+### Windows (PowerShell)
+```powershell
+git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
+cd aegis-media-forensics\backend
+
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+$env:STANDALONE_MODE="1"
+$env:DATABASE_URL="sqlite:///./aegis-data/aegis.db"
+$env:MODEL_DIR="./aegis-data/models"
+$env:UPLOAD_DIR="./aegis-data/uploads"
+$env:KEY_DIR="./aegis-data/keys"
+
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+### macOS / Linux (Bash)
+```bash
+git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
+cd aegis-media-forensics/backend
+
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+STANDALONE_MODE=1 \
+DATABASE_URL="sqlite:///./aegis-data/aegis.db" \
+MODEL_DIR="./aegis-data/models" \
+UPLOAD_DIR="./aegis-data/uploads" \
+KEY_DIR="./aegis-data/keys" \
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000**.
+
+`aegis-data/` and `.venv/` are already listed in `.gitignore`, so downloaded models, SQLite reports, and signing keys won't pollute git status.
+
+> **There is no `npm run dev` step** — the frontend is plain HTML, CSS, and vanilla JavaScript served directly by FastAPI from `backend/app/static/`.
+
+---
+
+## Configuration & Security Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `STANDALONE_MODE` | `0` | Set `1` to run without Redis/PostgreSQL (SQLite + embedded worker thread). |
+| `PORT` | `8000` | Port `uvicorn` binds to inside Docker. |
+| `MAX_UPLOAD_MB` | `50` | Maximum file size per upload (`413 Payload Too Large` enforced on both `Content-Length` and streaming bytes). |
+| `RATE_LIMIT_PER_MIN` | `10` | Per-client-IP sliding-window limit on `POST /v1/analyze` (`429 Too Many Requests` + `Retry-After`). Set `0` to disable. |
+| `MAX_QUEUE_DEPTH` | `20` | Max queued jobs before returning `503 Service Unavailable` (`Retry-After: 10`). Set `0` to disable. |
+| `TRUST_PROXY_HEADERS` | `0` | Set `1` only behind a trusted reverse proxy (HF Spaces, Render, Railway, nginx) to read `X-Forwarded-For` / `X-Real-IP`. |
+| `POSTGRES_PASSWORD` | `aegis_dev_password` | Override default Postgres password in `docker-compose.yml` before exposing services. |
+| `DATABASE_URL` | mode-dependent | `postgresql://...` in Compose mode, or `sqlite:////data/aegis.db` in standalone mode. |
+| `REDIS_URL` | `redis://redis:6379/0` | Redis connection URL (Compose mode only). |
+| `MODEL_DIR` | `/models` | Cache directory for downloaded ONNX models. |
+| `UPLOAD_DIR` | `/uploads` | Ephemeral upload directory (files are deleted after each job finishes). |
+| `KEY_DIR` | `/keys` | Directory storing the auto-generated `mldsa65.seed` key (`chmod 600`). |
+| `HF_MODEL_REPO` | `Neg4w4tt/aegis-forensics-models` | Hugging Face repo hosting the FP32 ONNX weights. |
+| `HF_TOKEN` | *(empty)* | Optional Hugging Face token if you hit rate limits or use a private mirror. |
+
+---
+
+## Quick Verification
+
+1. Visit `http://localhost:8000/v1/health` (or port `7860` in Option 2) — should return `{"status":"ok"}`.
+2. In the Web UI, the top-right badge should turn green (**Gateway Ready**).
+3. Drag and drop any `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.wav`, `.mp3`, `.flac`, or `.m4a` file under `50 MB` and click **Run Forensic Analysis**.
+4. After the 4-step pipeline finishes, inspect the verdict banner, Vision/Audio probability gauges, risk timeline charts, and the **Post-Quantum Chain of Custody** card.
+5. Click **Open in Verifier** (or switch to the **Verify Report ID** tab) to re-verify the report's `ML-DSA-65` signature live via `GET /v1/verify/{report_id}`.
+
+---
+
+## Troubleshooting
+
+- **First run feels slow or stuck on startup:** Aegis is downloading ~409 MB of FP32 ONNX weights from Hugging Face once. Subsequent restarts load from cache in seconds.
+- **`failed to connect to the docker API`:** Start Docker Desktop and wait until the engine reports running before invoking `docker compose up --build`.
+- **`Import "redis" could not be resolved` in your editor:** Expected if your editor is pointed at a global Python without `backend/requirements.txt` installed. Docker installs all dependencies inside the image.
+- **Dependency install fails on Python 3.13 / 3.14:** Recreate your virtual environment specifically with **Python 3.11** (`py -3.11` or `python3.11`).
+- **Audio/video fails with `ffmpeg` not found (Option 3):** Confirm `ffmpeg -version` works in the same terminal window where you launch `uvicorn`.
+- **Upload returns `413`, `429`, or `503`:** You hit `MAX_UPLOAD_MB` (default `50 MB`), `RATE_LIMIT_PER_MIN` (default `10/min`), or `MAX_QUEUE_DEPTH` (default `20`). Adjust the corresponding env var if needed.
