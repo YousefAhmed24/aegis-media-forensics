@@ -1,0 +1,1264 @@
+(() => {
+  "use strict";
+
+  const ALLOWED_VIDEO = new Set([".mp4", ".mov", ".avi", ".mkv", ".webm"]);
+  const ALLOWED_AUDIO = new Set([".wav", ".mp3", ".flac", ".m4a"]);
+  const ALLOWED_ALL = new Set([...ALLOWED_VIDEO, ...ALLOWED_AUDIO]);
+
+  const POLL_INTERVAL_MS = 1500;
+  const MAX_POLL_ERRORS = 4;
+
+  const VERDICT_META = {
+    AUTHENTIC: {
+      tag: "Low Risk",
+      summary: "Both available modalities stayed below the 0.50 synthetic probability threshold.",
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9 12 2 2 4-4.2"/></svg>`,
+    },
+    VISUAL_MANIPULATION: {
+      tag: "Visual Risk",
+      summary: "Visual face crops exceeded the 0.50 fake probability threshold while audio stayed below threshold or unavailable.",
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19.5h18.4L12 3Z"/><path d="M12 9.5v4.5m0 3h.01"/></svg>`,
+    },
+    AUDIO_SPOOF: {
+      tag: "Audio Risk",
+      summary: "Audio speech windows exceeded the 0.50 spoof probability threshold while vision stayed below threshold or unavailable.",
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19.5h18.4L12 3Z"/><path d="M12 9.5v4.5m0 3h.01"/></svg>`,
+    },
+    FULL_SYNTHETIC: {
+      tag: "Critical Risk",
+      summary: "Both visual face frames and audio windows exceeded the 0.50 synthetic probability threshold.",
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>`,
+    },
+    UNANALYZABLE: {
+      tag: "No Signal",
+      summary: "Neither a detectable face nor a usable audio stream was found in the uploaded media.",
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2-2.4 3.4m0 2.8h.01"/></svg>`,
+    },
+  };
+
+  const state = {
+    selectedFile: null,
+    previewUrl: null,
+    activeMediaEl: null,
+    pollTimer: null,
+    elapsedTimer: null,
+    startTimeMs: 0,
+    isBusy: false,
+    visionChart: null,
+    audioChart: null,
+    lastBundle: null,
+    lastReportId: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    tabBtnAnalyze: $("tabBtnAnalyze"),
+    tabBtnVerify: $("tabBtnVerify"),
+    viewAnalyze: $("viewAnalyze"),
+    viewVerify: $("viewVerify"),
+    healthBadge: $("healthBadge"),
+    healthText: $("healthText"),
+
+    dropZone: $("dropZone"),
+    fileInput: $("fileInput"),
+    dropEmpty: $("dropEmpty"),
+    dropSelected: $("dropSelected"),
+    fileKindIcon: $("fileKindIcon"),
+    fileName: $("fileName"),
+    fileExtBadge: $("fileExtBadge"),
+    fileSize: $("fileSize"),
+    fileStreamType: $("fileStreamType"),
+    clearFileBtn: $("clearFileBtn"),
+    uploadError: $("uploadError"),
+    analyzeBtn: $("analyzeBtn"),
+    analyzeBtnLabel: $("analyzeBtnLabel"),
+    newAnalysisBtn: $("newAnalysisBtn"),
+
+    previewPlaceholder: $("previewPlaceholder"),
+    videoPreview: $("videoPreview"),
+    audioPreviewWrap: $("audioPreviewWrap"),
+    audioPreview: $("audioPreview"),
+    previewCodecNote: $("previewCodecNote"),
+
+    progressCard: $("progressCard"),
+    progressSpinner: $("progressSpinner"),
+    progressTitle: $("progressTitle"),
+    progressSubtitle: $("progressSubtitle"),
+    progressTimer: $("progressTimer"),
+    jobIdPill: $("jobIdPill"),
+    stepper: $("stepper"),
+    stepUploadingDetail: $("stepUploadingDetail"),
+    stepQueuedDetail: $("stepQueuedDetail"),
+    stepProcessingDetail: $("stepProcessingDetail"),
+    stepSignedDetail: $("stepSignedDetail"),
+    uploadProgressBarWrap: $("uploadProgressBarWrap"),
+    uploadProgressBar: $("uploadProgressBar"),
+    pipelineError: $("pipelineError"),
+
+    resultsSection: $("resultsSection"),
+    verdictBanner: $("verdictBanner"),
+    verdictIcon: $("verdictIcon"),
+    verdictTitle: $("verdictTitle"),
+    verdictTag: $("verdictTag"),
+    verdictSummary: $("verdictSummary"),
+    statThreshold: $("statThreshold"),
+    statProcTime: $("statProcTime"),
+    statFilename: $("statFilename"),
+
+    visionStatusBadge: $("visionStatusBadge"),
+    visionGauge: $("visionGauge"),
+    visionMean: $("visionMean"),
+    visionMax: $("visionMax"),
+    visionCount: $("visionCount"),
+    visionFlagCount: $("visionFlagCount"),
+    visionFlagWrap: $("visionFlagWrap"),
+    visionFlagChips: $("visionFlagChips"),
+
+    audioStatusBadge: $("audioStatusBadge"),
+    audioGauge: $("audioGauge"),
+    audioMean: $("audioMean"),
+    audioMax: $("audioMax"),
+    audioCount: $("audioCount"),
+    audioFlagCount: $("audioFlagCount"),
+    audioFlagWrap: $("audioFlagWrap"),
+    audioFlagChips: $("audioFlagChips"),
+
+    visionChart: $("visionChart"),
+    visionChartFallback: $("visionChartFallback"),
+    visionChartEmpty: $("visionChartEmpty"),
+    audioChart: $("audioChart"),
+    audioChartFallback: $("audioChartFallback"),
+    audioChartEmpty: $("audioChartEmpty"),
+
+    custodyAlgorithm: $("custodyAlgorithm"),
+    custodyVerifyBadge: $("custodyVerifyBadge"),
+    custodyReportId: $("custodyReportId"),
+    custodySigBytes: $("custodySigBytes"),
+    custodyPubBytes: $("custodyPubBytes"),
+    custodyCreatedAt: $("custodyCreatedAt"),
+    custodySha256: $("custodySha256"),
+    downloadJsonBtn: $("downloadJsonBtn"),
+    reverifyBtn: $("reverifyBtn"),
+    sigHexDetails: $("sigHexDetails"),
+    custodySigHex: $("custodySigHex"),
+    custodyPubHex: $("custodyPubHex"),
+
+    rawJsonPre: $("rawJsonPre"),
+    copyRawJsonBtn: $("copyRawJsonBtn"),
+
+    verifyForm: $("verifyForm"),
+    verifyInput: $("verifyInput"),
+    verifySubmitBtn: $("verifySubmitBtn"),
+    verifyError: $("verifyError"),
+    verifyResult: $("verifyResult"),
+    verifyStatusBanner: $("verifyStatusBanner"),
+    verifyStatusIcon: $("verifyStatusIcon"),
+    verifyStatusTitle: $("verifyStatusTitle"),
+    verifyStatusDesc: $("verifyStatusDesc"),
+    verifyVerdictBadge: $("verifyVerdictBadge"),
+    vrReportId: $("vrReportId"),
+    vrAlgorithm: $("vrAlgorithm"),
+    vrSigBytes: $("vrSigBytes"),
+    vrPubBytes: $("vrPubBytes"),
+    vrCreatedAt: $("vrCreatedAt"),
+    vrSha256: $("vrSha256"),
+    verifyRawJson: $("verifyRawJson"),
+  };
+
+  /* -------------------- Utilities -------------------- */
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return "—";
+    if (bytes === 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    const val = bytes / Math.pow(1024, i);
+    return `${val >= 100 || i === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[i]}`;
+  }
+
+  function formatExactBytes(n) {
+    return typeof n === "number" && Number.isFinite(n) ? `${n.toLocaleString()} B` : "—";
+  }
+
+  function formatPct(prob) {
+    if (typeof prob !== "number" || !Number.isFinite(prob)) return "N/A";
+    return `${(prob * 100).toFixed(1)}%`;
+  }
+
+  function formatProb(prob) {
+    if (typeof prob !== "number" || !Number.isFinite(prob)) return "N/A";
+    return `${(prob * 100).toFixed(2)}% (${prob.toFixed(4)})`;
+  }
+
+  function formatSec(sec) {
+    if (typeof sec !== "number" || !Number.isFinite(sec)) return "—";
+    return `${sec.toFixed(sec < 10 ? 2 : 1)}s`;
+  }
+
+  function formatTimestamp(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  }
+
+  function fileExt(name) {
+    const idx = name.lastIndexOf(".");
+    return idx >= 0 ? name.slice(idx).toLowerCase() : "";
+  }
+
+  function shortHash(str, left = 10, right = 6) {
+    if (!str || str.length <= left + right + 3) return str || "";
+    return `${str.slice(0, left)}…${str.slice(-right)}`;
+  }
+
+  function highlightJson(obj) {
+    const json = JSON.stringify(obj, null, 2) || "";
+    const escaped = escapeHtml(json);
+    return escaped.replace(
+      /(&quot;(?:\\u[a-zA-Z0-9]{4}|\\[^u]|(?!&quot;).)*&quot;(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+      (match) => {
+        let cls = "j-num";
+        if (match.startsWith("&quot;")) {
+          cls = match.endsWith(":") ? "j-key" : "j-str";
+        } else if (match === "true" || match === "false") {
+          cls = "j-bool";
+        } else if (match === "null") {
+          cls = "j-null";
+        }
+        return `<span class="${cls}">${match}</span>`;
+      }
+    );
+  }
+
+  async function copyText(text, btn) {
+    if (!text || text === "—") return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = "Copied";
+      btn.classList.add("is-copied");
+      setTimeout(() => {
+        btn.textContent = orig;
+        btn.classList.remove("is-copied");
+      }, 1400);
+    }
+  }
+
+  function seekPreview(sec) {
+    if (!state.activeMediaEl || !Number.isFinite(sec)) return;
+    try {
+      const maxDur = Number.isFinite(state.activeMediaEl.duration) ? state.activeMediaEl.duration : sec;
+      state.activeMediaEl.currentTime = Math.max(0, Math.min(sec, maxDur));
+      state.activeMediaEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      state.activeMediaEl.play().catch(() => {});
+    } catch {
+      // Ignore seek errors on unseekable local codecs
+    }
+  }
+
+  /* -------------------- Tabs & Health -------------------- */
+  function switchTab(tab) {
+    const isVerify = tab === "verify";
+    els.tabBtnAnalyze.classList.toggle("is-active", !isVerify);
+    els.tabBtnVerify.classList.toggle("is-active", isVerify);
+    els.tabBtnAnalyze.setAttribute("aria-selected", String(!isVerify));
+    els.tabBtnVerify.setAttribute("aria-selected", String(isVerify));
+    els.viewAnalyze.hidden = isVerify;
+    els.viewVerify.hidden = !isVerify;
+  }
+
+  async function checkHealth() {
+    try {
+      const res = await fetch("/v1/health", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.status === "ok") {
+        els.healthBadge.className = "health-pill is-ok";
+        els.healthText.textContent = "Gateway Ready";
+        els.healthBadge.title = "GET /v1/health returned ok";
+        return;
+      }
+      throw new Error("Unexpected response");
+    } catch {
+      els.healthBadge.className = "health-pill is-down";
+      els.healthText.textContent = "Offline";
+      els.healthBadge.title = "Could not reach GET /v1/health";
+    }
+  }
+
+  /* -------------------- Upload & Local Preview -------------------- */
+  function showUploadError(msg) {
+    if (!msg) {
+      els.uploadError.hidden = true;
+      els.uploadError.textContent = "";
+      return;
+    }
+    els.uploadError.textContent = msg;
+    els.uploadError.hidden = false;
+  }
+
+  function revokePreviewUrl() {
+    if (state.previewUrl) {
+      URL.revokeObjectURL(state.previewUrl);
+      state.previewUrl = null;
+    }
+    state.activeMediaEl = null;
+    els.videoPreview.removeAttribute("src");
+    els.videoPreview.load();
+    els.audioPreview.removeAttribute("src");
+    els.audioPreview.load();
+  }
+
+  function resetFileSelection() {
+    if (state.isBusy) return;
+    state.selectedFile = null;
+    els.fileInput.value = "";
+    revokePreviewUrl();
+    showUploadError("");
+    els.dropEmpty.hidden = false;
+    els.dropSelected.hidden = true;
+    els.dropZone.classList.remove("has-file");
+    els.analyzeBtn.disabled = true;
+    els.previewPlaceholder.hidden = false;
+    els.videoPreview.hidden = true;
+    els.audioPreviewWrap.hidden = true;
+    els.previewCodecNote.hidden = true;
+  }
+
+  function selectFile(file) {
+    if (!file || state.isBusy) return;
+    const ext = fileExt(file.name);
+    if (!ALLOWED_ALL.has(ext)) {
+      showUploadError(
+        `Unsupported file type "${ext || "unknown"}". Allowed: ${[...ALLOWED_ALL].join(", ")}.`
+      );
+      return;
+    }
+
+    showUploadError("");
+    revokePreviewUrl();
+    state.selectedFile = file;
+
+    const isAudio = ALLOWED_AUDIO.has(ext);
+    els.dropEmpty.hidden = true;
+    els.dropSelected.hidden = false;
+    els.dropZone.classList.add("has-file");
+    els.fileName.textContent = file.name;
+    els.fileExtBadge.textContent = ext.replace(".", "").toUpperCase();
+    els.fileSize.textContent = formatBytes(file.size);
+    els.fileStreamType.textContent = isAudio ? "Audio Track" : "Video Container";
+    els.fileKindIcon.classList.toggle("is-audio", isAudio);
+    els.fileKindIcon.innerHTML = isAudio
+      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 10v4m4-7v10m4-12v14m4-9v4m4-5v6"/></svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="14" height="14" rx="2.5"/><path d="m17 10 4-2.5v9L17 14v-4Z"/></svg>`;
+
+    const url = URL.createObjectURL(file);
+    state.previewUrl = url;
+    els.previewPlaceholder.hidden = true;
+    els.previewCodecNote.hidden = true;
+
+    if (isAudio) {
+      els.videoPreview.hidden = true;
+      els.audioPreviewWrap.hidden = false;
+      els.audioPreview.src = url;
+      state.activeMediaEl = els.audioPreview;
+      els.audioPreview.onerror = () => {
+        els.previewCodecNote.hidden = false;
+      };
+    } else {
+      els.audioPreviewWrap.hidden = true;
+      els.videoPreview.hidden = false;
+      els.videoPreview.src = url;
+      state.activeMediaEl = els.videoPreview;
+      els.videoPreview.onerror = () => {
+        els.previewCodecNote.hidden = false;
+      };
+    }
+
+    els.analyzeBtn.disabled = false;
+    els.newAnalysisBtn.hidden = true;
+  }
+
+  /* -------------------- Stepper & Polling -------------------- */
+  function setStepState(stepName, mode, detailText) {
+    const stepEl = els.stepper.querySelector(`.step[data-step="${stepName}"]`);
+    if (!stepEl) return;
+    stepEl.classList.remove("is-active", "is-done", "is-error");
+    if (mode) stepEl.classList.add(`is-${mode}`);
+    if (detailText != null) {
+      const d = stepEl.querySelector(".step-detail");
+      if (d) d.textContent = detailText;
+    }
+  }
+
+  function resetStepper() {
+    els.pipelineError.hidden = true;
+    els.pipelineError.textContent = "";
+    els.uploadProgressBarWrap.hidden = false;
+    els.uploadProgressBar.style.width = "0%";
+    els.progressSpinner.hidden = false;
+    els.jobIdPill.hidden = true;
+    setStepState("uploading", "active", "0%");
+    setStepState("queued", null, "Redis job queue");
+    setStepState("processing", null, "FFmpeg + B2 + Wav2Vec2");
+    setStepState("signed", null, "ML-DSA-65 + Postgres");
+  }
+
+  function stopTimers() {
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (state.elapsedTimer) {
+      clearInterval(state.elapsedTimer);
+      state.elapsedTimer = null;
+    }
+  }
+
+  function startElapsedTimer() {
+    state.startTimeMs = performance.now();
+    els.progressTimer.textContent = "0.0s";
+    state.elapsedTimer = setInterval(() => {
+      const sec = (performance.now() - state.startTimeMs) / 1000;
+      els.progressTimer.textContent = `${sec.toFixed(1)}s`;
+    }, 100);
+  }
+
+  function uploadFileXhr(file) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/v1/analyze");
+      xhr.responseType = "json";
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const pct = Math.round((ev.loaded / ev.total) * 100);
+          els.uploadProgressBar.style.width = `${pct}%`;
+          els.stepUploadingDetail.textContent = `${pct}% (${formatBytes(ev.loaded)})`;
+        }
+      };
+
+      xhr.onload = () => {
+        const body = xhr.response ?? (() => {
+          try { return JSON.parse(xhr.responseText); } catch { return null; }
+        })();
+        if (xhr.status >= 200 && xhr.status < 300 && body && body.job_id) {
+          resolve(body);
+        } else {
+          reject(new Error((body && body.detail) || `Upload failed (HTTP ${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error("Network error while uploading media."));
+      xhr.ontimeout = () => reject(new Error("Upload timed out."));
+
+      const fd = new FormData();
+      fd.append("file", file);
+      xhr.send(fd);
+    });
+  }
+
+  function handlePipelineFailure(message, failedStep) {
+    stopTimers();
+    state.isBusy = false;
+    els.progressSpinner.hidden = true;
+    els.progressTitle.textContent = "Analysis Failed";
+    els.progressSubtitle.textContent = "The pipeline stopped before producing a signed report.";
+    els.pipelineError.textContent = message;
+    els.pipelineError.hidden = false;
+    if (failedStep) setStepState(failedStep, "error", "Failed");
+    els.analyzeBtn.disabled = !state.selectedFile;
+    els.analyzeBtnLabel.textContent = "Retry Analysis";
+    els.newAnalysisBtn.hidden = false;
+    els.clearFileBtn.disabled = false;
+  }
+
+  async function runAnalysis() {
+    if (!state.selectedFile || state.isBusy) return;
+    stopTimers();
+    state.isBusy = true;
+    els.analyzeBtn.disabled = true;
+    els.analyzeBtnLabel.textContent = "Analyzing…";
+    els.clearFileBtn.disabled = true;
+    els.newAnalysisBtn.hidden = true;
+    els.resultsSection.hidden = true;
+    els.progressCard.hidden = false;
+    resetStepper();
+    els.progressTitle.textContent = "Uploading Media";
+    els.progressSubtitle.textContent = `Streaming ${state.selectedFile.name} to gateway and computing SHA-256…`;
+    startElapsedTimer();
+
+    let jobId = null;
+    try {
+      const accepted = await uploadFileXhr(state.selectedFile);
+      jobId = accepted.job_id;
+      els.uploadProgressBar.style.width = "100%";
+      els.uploadProgressBarWrap.hidden = true;
+      setStepState("uploading", "done", "100% uploaded");
+      setStepState("queued", "active", `SHA ${shortHash(accepted.media_sha256, 8, 4)}`);
+      els.jobIdPill.textContent = `job ${shortHash(jobId, 8, 4)}`;
+      els.jobIdPill.title = jobId;
+      els.jobIdPill.hidden = false;
+      els.progressTitle.textContent = "Queued for Analysis";
+      els.progressSubtitle.textContent = `Job ${jobId} accepted (202). Waiting for worker…`;
+    } catch (err) {
+      handlePipelineFailure(err.message || String(err), "uploading");
+      return;
+    }
+
+    let consecutiveErrors = 0;
+    const pollOnce = async () => {
+      try {
+        const res = await fetch(`/v1/status/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        if (!res.ok) {
+          let detail = `Status check failed (HTTP ${res.status})`;
+          try {
+            const b = await res.json();
+            if (b && b.detail) detail = b.detail;
+          } catch {}
+          throw new Error(detail);
+        }
+        const sr = await res.json();
+        consecutiveErrors = 0;
+
+        if (sr.status === "queued") {
+          setStepState("queued", "active", "Waiting in queue");
+          els.progressTitle.textContent = "Queued for Analysis";
+          els.progressSubtitle.textContent = "Waiting for an available forensics worker…";
+          state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+          return;
+        }
+
+        if (sr.status === "processing") {
+          setStepState("queued", "done", "Dequeued");
+          setStepState("processing", "active", "Running ONNX");
+          els.progressTitle.textContent = "Demuxing & Running ONNX";
+          els.progressSubtitle.textContent = "Extracting 2 FPS frames & 16 kHz audio, scoring with EfficientNet-B2 and Wav2Vec2-base…";
+          state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+          return;
+        }
+
+        if (sr.status === "failed") {
+          handlePipelineFailure(sr.error || "Worker reported a processing failure.", "processing");
+          return;
+        }
+
+        if (sr.status === "completed") {
+          setStepState("queued", "done", "Dequeued");
+          setStepState("processing", "done", formatSec(sr.report?.processing_time_sec));
+          setStepState("signed", "active", "Verifying signature");
+          els.progressTitle.textContent = "Verifying ML-DSA-65 Signature";
+          els.progressSubtitle.textContent = "Re-verifying canonical JSON payload against PostgreSQL…";
+
+          let verification = null;
+          let verifyErrMsg = null;
+          try {
+            const vr = await fetch(`/v1/verify/${encodeURIComponent(sr.report?.report_id || jobId)}`, { cache: "no-store" });
+            if (vr.ok) verification = await vr.json();
+            else verifyErrMsg = `Verification returned HTTP ${vr.status}`;
+          } catch (ve) {
+            verifyErrMsg = ve.message || "Could not reach verification endpoint";
+          }
+
+          stopTimers();
+          state.isBusy = false;
+          els.progressSpinner.hidden = true;
+
+          if (verification && verification.signature_valid) {
+            setStepState("signed", "done", "FIPS 204 valid");
+            els.progressTitle.textContent = "Signed & Verified";
+            els.progressSubtitle.textContent = "Multimodal inference complete and post-quantum signature verified.";
+          } else if (verification && verification.signature_valid === false) {
+            setStepState("signed", "error", "Invalid sig");
+            els.progressTitle.textContent = "Signature Check Failed";
+            els.progressSubtitle.textContent = "Report completed, but ML-DSA-65 signature verification returned invalid.";
+          } else {
+            setStepState("signed", "done", "Unverified");
+            els.progressTitle.textContent = "Analysis Complete";
+            els.progressSubtitle.textContent = verifyErrMsg || "Report completed.";
+          }
+
+          els.analyzeBtn.disabled = false;
+          els.analyzeBtnLabel.textContent = "Run Forensic Analysis";
+          els.newAnalysisBtn.hidden = false;
+          els.clearFileBtn.disabled = false;
+
+          renderResults(sr, verification, verifyErrMsg);
+          return;
+        }
+
+        state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+      } catch (err) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= MAX_POLL_ERRORS) {
+          handlePipelineFailure(err.message || "Lost contact with status endpoint.", "processing");
+          return;
+        }
+        state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS * 1.5);
+      }
+    };
+
+    state.pollTimer = setTimeout(pollOnce, 500);
+  }
+
+  /* -------------------- Gauge SVG Renderer -------------------- */
+  function renderGauge(container, prob, threshold, available, accentColor) {
+    const cx = 98;
+    const cy = 96;
+    const r = 74;
+    const startX = cx - r;
+    const startY = cy;
+    const endX = cx + r;
+    const endY = cy;
+    const arcLen = Math.PI * r;
+
+    const threshAngle = Math.PI * (1 - threshold);
+    const tx1 = cx + (r - 10) * Math.cos(threshAngle);
+    const ty1 = cy - (r - 10) * Math.sin(threshAngle);
+    const tx2 = cx + (r + 10) * Math.cos(threshAngle);
+    const ty2 = cy - (r + 10) * Math.sin(threshAngle);
+
+    if (!available || typeof prob !== "number" || !Number.isFinite(prob)) {
+      container.innerHTML = `
+        <svg viewBox="0 0 196 122" role="img" aria-label="Modality unavailable">
+          <path d="M ${startX} ${startY} A ${r} ${r} 0 0 1 ${endX} ${endY}"
+                fill="none" stroke="#1e2736" stroke-width="14" stroke-linecap="round" />
+          <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}"
+                stroke="#475569" stroke-width="2" stroke-dasharray="3 2" />
+          <text x="${cx}" y="${cy - 18}" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">N/A</text>
+          <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#475569" font-family="Inter, sans-serif" font-size="11">Unavailable</text>
+          <text x="${startX}" y="${cy + 18}" text-anchor="middle" fill="#475569" font-family="JetBrains Mono, monospace" font-size="10">0%</text>
+          <text x="${endX}" y="${cy + 18}" text-anchor="middle" fill="#475569" font-family="JetBrains Mono, monospace" font-size="10">100%</text>
+        </svg>`;
+      return;
+    }
+
+    const clamped = Math.max(0, Math.min(1, prob));
+    const offset = arcLen * (1 - clamped);
+    const isFlagged = clamped >= threshold;
+    const strokeColor = isFlagged ? "#ef4444" : accentColor;
+    const labelColor = isFlagged ? "#f87171" : "#eef2f8";
+
+    container.innerHTML = `
+      <svg viewBox="0 0 196 122" role="img" aria-label="Fake probability ${(clamped * 100).toFixed(1)} percent">
+        <path d="M ${startX} ${startY} A ${r} ${r} 0 0 1 ${endX} ${endY}"
+              fill="none" stroke="#1e2736" stroke-width="14" stroke-linecap="round" />
+        <path d="M ${startX} ${startY} A ${r} ${r} 0 0 1 ${endX} ${endY}"
+              fill="none" stroke="${strokeColor}" stroke-width="14" stroke-linecap="round"
+              stroke-dasharray="${arcLen.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"
+              style="transition: stroke-dashoffset 0.6s cubic-bezier(0.22, 1, 0.36, 1);" />
+        <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}"
+              stroke="#f59e0b" stroke-width="2.2" />
+        <text x="${cx}" y="${cy - 20}" text-anchor="middle" fill="${labelColor}" font-family="JetBrains Mono, monospace" font-size="24" font-weight="700">${(clamped * 100).toFixed(1)}%</text>
+        <text x="${cx}" y="${cy + 1}" text-anchor="middle" fill="${isFlagged ? "#fca5a5" : "#94a3b8"}" font-family="Inter, sans-serif" font-size="11" font-weight="500">${isFlagged ? "Above threshold" : "Below threshold"}</text>
+        <text x="${startX}" y="${cy + 18}" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="10">0%</text>
+        <text x="${cx}" y="${cy - r - 12}" text-anchor="middle" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="9.5">${Math.round(threshold * 100)}%</text>
+        <text x="${endX}" y="${cy + 18}" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="10">100%</text>
+      </svg>`;
+  }
+
+  /* -------------------- Timeline Charts -------------------- */
+  function makeThresholdPlugin(threshold) {
+    return {
+      id: "aegisThresholdLine",
+      afterDatasetsDraw(chart) {
+        const { ctx, chartArea, scales } = chart;
+        if (!chartArea || !scales.y) return;
+        const y = scales.y.getPixelForValue(threshold);
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = "rgba(245, 158, 11, 0.9)";
+        ctx.lineWidth = 1.6;
+        ctx.moveTo(chartArea.left, y);
+        ctx.lineTo(chartArea.right, y);
+        ctx.stroke();
+
+        ctx.fillStyle = "rgba(245, 158, 11, 0.95)";
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(`τ = ${threshold.toFixed(2)}`, chartArea.right - 4, y - 4);
+        ctx.restore();
+      },
+    };
+  }
+
+  function destroyCharts() {
+    if (state.visionChart) {
+      state.visionChart.destroy();
+      state.visionChart = null;
+    }
+    if (state.audioChart) {
+      state.audioChart.destroy();
+      state.audioChart = null;
+    }
+  }
+
+  function renderSvgLineFallback(el, items, threshold, color) {
+    const w = 500;
+    const h = 210;
+    const pad = { l: 38, r: 16, t: 16, b: 28 };
+    const iw = w - pad.l - pad.r;
+    const ih = h - pad.t - pad.b;
+    const maxT = Math.max(1, items[items.length - 1].time_sec || 1);
+    const xOf = (t) => pad.l + (items.length === 1 ? iw / 2 : (t / maxT) * iw);
+    const yOf = (p) => pad.t + (1 - Math.max(0, Math.min(1, p))) * ih;
+    const pts = items.map((d) => `${xOf(d.time_sec).toFixed(1)},${yOf(d.fake_prob).toFixed(1)}`).join(" ");
+    const ty = yOf(threshold).toFixed(1);
+    const circles = items
+      .map((d) => {
+        const flagged = d.fake_prob >= threshold;
+        return `<circle cx="${xOf(d.time_sec).toFixed(1)}" cy="${yOf(d.fake_prob).toFixed(1)}" r="3.5" fill="${flagged ? "#ef4444" : color}"><title>${d.time_sec}s: ${(d.fake_prob * 100).toFixed(1)}%</title></circle>`;
+      })
+      .join("");
+    el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:100%;">
+      <line x1="${pad.l}" y1="${ty}" x2="${w - pad.r}" y2="${ty}" stroke="#f59e0b" stroke-dasharray="5 4" stroke-width="1.5"/>
+      <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${h - pad.b}" stroke="#1e2736"/>
+      <line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="#1e2736"/>
+      <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"/>
+      ${circles}
+      <text x="${pad.l - 6}" y="${pad.t + 6}" text-anchor="end" fill="#64748b" font-size="10">1.0</text>
+      <text x="${pad.l - 6}" y="${Number(ty) + 3}" text-anchor="end" fill="#f59e0b" font-size="10">0.5</text>
+      <text x="${pad.l - 6}" y="${h - pad.b}" text-anchor="end" fill="#64748b" font-size="10">0.0</text>
+    </svg>`;
+  }
+
+  function renderSvgBarFallback(el, items, threshold, color) {
+    const w = 500;
+    const h = 210;
+    const pad = { l: 38, r: 16, t: 16, b: 28 };
+    const iw = w - pad.l - pad.r;
+    const ih = h - pad.t - pad.b;
+    const bw = Math.max(4, iw / items.length - 4);
+    const yOf = (p) => pad.t + (1 - Math.max(0, Math.min(1, p))) * ih;
+    const ty = yOf(threshold).toFixed(1);
+    const bars = items
+      .map((d, idx) => {
+        const x = pad.l + idx * (iw / items.length) + 2;
+        const y = yOf(d.fake_prob);
+        const bh = Math.max(2, h - pad.b - y);
+        const flagged = d.fake_prob >= threshold;
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${flagged ? "#ef4444" : color}"><title>${d.start_sec}–${d.end_sec}s: ${(d.fake_prob * 100).toFixed(1)}%</title></rect>`;
+      })
+      .join("");
+    el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:100%;">
+      <line x1="${pad.l}" y1="${ty}" x2="${w - pad.r}" y2="${ty}" stroke="#f59e0b" stroke-dasharray="5 4" stroke-width="1.5"/>
+      <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${h - pad.b}" stroke="#1e2736"/>
+      <line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="#1e2736"/>
+      ${bars}
+      <text x="${pad.l - 6}" y="${pad.t + 6}" text-anchor="end" fill="#64748b" font-size="10">1.0</text>
+      <text x="${pad.l - 6}" y="${Number(ty) + 3}" text-anchor="end" fill="#f59e0b" font-size="10">0.5</text>
+      <text x="${pad.l - 6}" y="${h - pad.b}" text-anchor="end" fill="#64748b" font-size="10">0.0</text>
+    </svg>`;
+  }
+
+  function renderTimelines(report) {
+    destroyCharts();
+    const threshold = typeof report.fusion?.threshold === "number" ? report.fusion.threshold : 0.5;
+    const vTimeline = Array.isArray(report.vision?.timeline) ? report.vision.timeline : [];
+    const aTimeline = Array.isArray(report.audio?.timeline) ? report.audio.timeline : [];
+    const hasChartJs = typeof window.Chart === "function";
+    const thresholdPlugin = makeThresholdPlugin(threshold);
+
+    // Vision Chart
+    if (!vTimeline.length) {
+      els.visionChart.hidden = true;
+      els.visionChartFallback.hidden = true;
+      els.visionChartEmpty.hidden = false;
+    } else if (!hasChartJs) {
+      els.visionChart.hidden = true;
+      els.visionChartEmpty.hidden = true;
+      els.visionChartFallback.hidden = false;
+      renderSvgLineFallback(els.visionChartFallback, vTimeline, threshold, "#38bdf8");
+    } else {
+      els.visionChartEmpty.hidden = true;
+      els.visionChartFallback.hidden = true;
+      els.visionChart.hidden = false;
+      const pointColors = vTimeline.map((p) => (p.fake_prob >= threshold ? "#ef4444" : "#38bdf8"));
+      state.visionChart = new window.Chart(els.visionChart.getContext("2d"), {
+        type: "line",
+        data: {
+          labels: vTimeline.map((p) => `${p.time_sec}s`),
+          datasets: [
+            {
+              label: "Vision fake_prob",
+              data: vTimeline.map((p) => p.fake_prob),
+              borderColor: "#38bdf8",
+              borderWidth: 2,
+              backgroundColor: (ctx) => {
+                const { chartArea, ctx: c } = ctx.chart;
+                if (!chartArea) return "rgba(56, 189, 248, 0.14)";
+                const grad = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+                grad.addColorStop(0, "rgba(56, 189, 248, 0.28)");
+                grad.addColorStop(1, "rgba(56, 189, 248, 0.01)");
+                return grad;
+              },
+              fill: true,
+              tension: 0.26,
+              pointBackgroundColor: pointColors,
+              pointBorderColor: pointColors,
+              pointRadius: vTimeline.length > 60 ? 2 : 3.5,
+              pointHoverRadius: 6,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          onClick: (_evt, elements) => {
+            if (elements.length) {
+              const pt = vTimeline[elements[0].index];
+              if (pt) seekPreview(pt.time_sec);
+            }
+          },
+          scales: {
+            y: {
+              min: 0,
+              max: 1,
+              ticks: {
+                stepSize: 0.25,
+                color: "#64748b",
+                font: { family: "JetBrains Mono, monospace", size: 10 },
+                callback: (v) => Number(v).toFixed(2),
+              },
+              grid: { color: "rgba(30, 39, 54, 0.9)" },
+              border: { color: "#1e2736" },
+            },
+            x: {
+              ticks: {
+                color: "#64748b",
+                maxTicksLimit: 8,
+                font: { family: "JetBrains Mono, monospace", size: 10 },
+              },
+              grid: { display: false },
+              border: { color: "#1e2736" },
+            },
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: "#0c111a",
+              borderColor: "#2d3a4f",
+              borderWidth: 1,
+              titleColor: "#e2e8f0",
+              bodyColor: "#cbd5e1",
+              titleFont: { family: "JetBrains Mono, monospace", size: 11 },
+              bodyFont: { family: "JetBrains Mono, monospace", size: 11 },
+              padding: 10,
+              callbacks: {
+                title: (items) => `Frame @ ${vTimeline[items[0].dataIndex].time_sec.toFixed(2)}s`,
+                label: (item) => {
+                  const val = Number(item.raw);
+                  return `fake_prob: ${val.toFixed(4)} (${(val * 100).toFixed(1)}%) — ${val >= threshold ? "FLAGGED" : "OK"}`;
+                },
+              },
+            },
+          },
+        },
+        plugins: [thresholdPlugin],
+      });
+    }
+
+    // Audio Chart
+    if (!aTimeline.length) {
+      els.audioChart.hidden = true;
+      els.audioChartFallback.hidden = true;
+      els.audioChartEmpty.hidden = false;
+    } else if (!hasChartJs) {
+      els.audioChart.hidden = true;
+      els.audioChartEmpty.hidden = true;
+      els.audioChartFallback.hidden = false;
+      renderSvgBarFallback(els.audioChartFallback, aTimeline, threshold, "#a78bfa");
+    } else {
+      els.audioChartEmpty.hidden = true;
+      els.audioChartFallback.hidden = true;
+      els.audioChart.hidden = false;
+      const barColors = aTimeline.map((w) =>
+        w.fake_prob >= threshold ? "rgba(239, 68, 68, 0.78)" : "rgba(167, 139, 250, 0.72)"
+      );
+      const barBorders = aTimeline.map((w) => (w.fake_prob >= threshold ? "#ef4444" : "#a78bfa"));
+      state.audioChart = new window.Chart(els.audioChart.getContext("2d"), {
+        type: "bar",
+        data: {
+          labels: aTimeline.map((w) => `${w.start_sec}–${w.end_sec}s`),
+          datasets: [
+            {
+              label: "Audio fake_prob",
+              data: aTimeline.map((w) => w.fake_prob),
+              backgroundColor: barColors,
+              borderColor: barBorders,
+              borderWidth: 1,
+              borderRadius: 5,
+              maxBarThickness: 42,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_evt, elements) => {
+            if (elements.length) {
+              const span = aTimeline[elements[0].index];
+              if (span) seekPreview(span.start_sec);
+            }
+          },
+          scales: {
+            y: {
+              min: 0,
+              max: 1,
+              ticks: {
+                stepSize: 0.25,
+                color: "#64748b",
+                font: { family: "JetBrains Mono, monospace", size: 10 },
+                callback: (v) => Number(v).toFixed(2),
+              },
+              grid: { color: "rgba(30, 39, 54, 0.9)" },
+              border: { color: "#1e2736" },
+            },
+            x: {
+              ticks: {
+                color: "#64748b",
+                maxTicksLimit: 7,
+                font: { family: "JetBrains Mono, monospace", size: 10 },
+              },
+              grid: { display: false },
+              border: { color: "#1e2736" },
+            },
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: "#0c111a",
+              borderColor: "#2d3a4f",
+              borderWidth: 1,
+              titleColor: "#e2e8f0",
+              bodyColor: "#cbd5e1",
+              titleFont: { family: "JetBrains Mono, monospace", size: 11 },
+              bodyFont: { family: "JetBrains Mono, monospace", size: 11 },
+              padding: 10,
+              callbacks: {
+                title: (items) => {
+                  const s = aTimeline[items[0].dataIndex];
+                  return `Window ${s.start_sec.toFixed(2)}s – ${s.end_sec.toFixed(2)}s`;
+                },
+                label: (item) => {
+                  const val = Number(item.raw);
+                  return `fake_prob: ${val.toFixed(4)} (${(val * 100).toFixed(1)}%) — ${val >= threshold ? "FLAGGED" : "OK"}`;
+                },
+              },
+            },
+          },
+        },
+        plugins: [thresholdPlugin],
+      });
+    }
+  }
+
+  /* -------------------- Render Results -------------------- */
+  function renderFlagChips(wrap, container, items, isSpan) {
+    container.innerHTML = "";
+    if (!Array.isArray(items) || !items.length) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    const cap = 24;
+    items.slice(0, cap).forEach((entry) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ts-chip";
+      if (isSpan && Array.isArray(entry)) {
+        btn.textContent = `${entry[0]}–${entry[1]}s`;
+        btn.addEventListener("click", () => seekPreview(Number(entry[0])));
+      } else {
+        btn.textContent = `${entry}s`;
+        btn.addEventListener("click", () => seekPreview(Number(entry)));
+      }
+      container.appendChild(btn);
+    });
+    if (items.length > cap) {
+      const more = document.createElement("span");
+      more.className = "mono-pill";
+      more.textContent = `+${items.length - cap} more`;
+      container.appendChild(more);
+    }
+  }
+
+  function renderResults(statusRes, verification, verifyErrMsg) {
+    const report = statusRes.report || {};
+    const fusion = report.fusion || {};
+    const vision = report.vision || { available: false, faces_detected: 0, mean_prob: null, timeline: [] };
+    const audio = report.audio || { available: false, windows: 0, mean_prob: null, timeline: [] };
+    const sig = statusRes.pqc_signature || null;
+    const threshold = typeof fusion.threshold === "number" ? fusion.threshold : 0.5;
+    const verdict = fusion.verdict || "UNANALYZABLE";
+    const meta = VERDICT_META[verdict] || VERDICT_META.UNANALYZABLE;
+
+    // Verdict banner
+    els.verdictBanner.dataset.verdict = verdict;
+    els.verdictIcon.innerHTML = meta.icon;
+    els.verdictTitle.textContent = verdict;
+    els.verdictTag.textContent = meta.tag;
+    els.verdictSummary.textContent = meta.summary;
+    els.statThreshold.textContent = threshold.toFixed(2);
+    els.statProcTime.textContent = formatSec(report.processing_time_sec);
+    els.statFilename.textContent = report.filename || "—";
+    els.statFilename.title = report.filename || "";
+
+    // Vision modality card
+    const vAvail = Boolean(vision.available && typeof vision.mean_prob === "number");
+    const vFlagged = vAvail && vision.mean_prob >= threshold;
+    els.visionStatusBadge.textContent = !vAvail ? "Unavailable" : vFlagged ? "Flagged" : "Clean";
+    els.visionStatusBadge.className = `status-badge ${!vAvail ? "is-na" : vFlagged ? "is-flagged" : "is-clean"}`;
+    renderGauge(els.visionGauge, vision.mean_prob, threshold, vAvail, "#38bdf8");
+    els.visionMean.textContent = vAvail ? formatProb(vision.mean_prob) : "N/A (no faces)";
+    els.visionMax.textContent = typeof vision.max_prob === "number" ? formatProb(vision.max_prob) : "N/A";
+    els.visionCount.textContent = String(vision.faces_detected ?? 0);
+    const vFlags = Array.isArray(fusion.flagged_visual_timestamps_sec) ? fusion.flagged_visual_timestamps_sec : [];
+    els.visionFlagCount.textContent = vAvail ? String(vFlags.length) : "N/A";
+    renderFlagChips(els.visionFlagWrap, els.visionFlagChips, vFlags, false);
+
+    // Audio modality card
+    const aAvail = Boolean(audio.available && typeof audio.mean_prob === "number");
+    const aFlagged = aAvail && audio.mean_prob >= threshold;
+    els.audioStatusBadge.textContent = !aAvail ? "Unavailable" : aFlagged ? "Flagged" : "Clean";
+    els.audioStatusBadge.className = `status-badge ${!aAvail ? "is-na" : aFlagged ? "is-flagged" : "is-clean"}`;
+    renderGauge(els.audioGauge, audio.mean_prob, threshold, aAvail, "#a78bfa");
+    els.audioMean.textContent = aAvail ? formatProb(audio.mean_prob) : "N/A (no audio)";
+    els.audioMax.textContent = typeof audio.max_prob === "number" ? formatProb(audio.max_prob) : "N/A";
+    els.audioCount.textContent = String(audio.windows ?? 0);
+    const aFlags = Array.isArray(fusion.flagged_audio_spans_sec) ? fusion.flagged_audio_spans_sec : [];
+    els.audioFlagCount.textContent = aAvail ? String(aFlags.length) : "N/A";
+    renderFlagChips(els.audioFlagWrap, els.audioFlagChips, aFlags, true);
+
+    // Timelines
+    renderTimelines(report);
+
+    // Chain of custody card
+    const reportId = report.report_id || statusRes.job_id || "—";
+    state.lastReportId = reportId !== "—" ? reportId : null;
+    els.custodyAlgorithm.textContent = sig?.algorithm || verification?.algorithm || "ML-DSA-65 (NIST FIPS 204)";
+    els.custodyReportId.textContent = reportId;
+    els.custodyReportId.title = reportId;
+    els.custodySigBytes.textContent = formatExactBytes(sig?.signature_bytes ?? verification?.signature_bytes);
+    els.custodyPubBytes.textContent = formatExactBytes(sig?.public_key_bytes ?? verification?.public_key_bytes);
+    els.custodyCreatedAt.textContent = formatTimestamp(verification?.created_at);
+    els.custodySha256.textContent = report.media_sha256 || verification?.media_sha256 || "—";
+
+    if (verification && verification.signature_valid === true) {
+      els.custodyVerifyBadge.textContent = "ML-DSA-65 Verified";
+      els.custodyVerifyBadge.className = "verify-pill";
+    } else if (verification && verification.signature_valid === false) {
+      els.custodyVerifyBadge.textContent = "Signature Invalid";
+      els.custodyVerifyBadge.className = "verify-pill is-invalid";
+    } else {
+      els.custodyVerifyBadge.textContent = verifyErrMsg ? "Verify Unavailable" : "Signed";
+      els.custodyVerifyBadge.className = "verify-pill is-warn";
+    }
+
+    if (sig && (sig.signature_hex || sig.public_key_hex)) {
+      els.sigHexDetails.hidden = false;
+      els.custodySigHex.textContent = sig.signature_hex || "—";
+      els.custodyPubHex.textContent = sig.public_key_hex || "—";
+    } else {
+      els.sigHexDetails.hidden = true;
+    }
+
+    // Export bundle & raw JSON
+    state.lastBundle = {
+      report,
+      pqc_signature: sig,
+      verification,
+    };
+    els.rawJsonPre.innerHTML = highlightJson(state.lastBundle);
+
+    els.resultsSection.hidden = false;
+    els.resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function downloadJsonReport() {
+    if (!state.lastBundle) return;
+    const idShort = (state.lastReportId || "report").slice(0, 8);
+    const blob = new Blob([JSON.stringify(state.lastBundle, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `aegis-report-${idShort}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /* -------------------- Verify Report Tab -------------------- */
+  async function runVerification(reportIdInput) {
+    const id = (reportIdInput || els.verifyInput.value || "").trim();
+    if (!id) {
+      els.verifyError.textContent = "Enter a report UUID to verify.";
+      els.verifyError.hidden = false;
+      els.verifyResult.hidden = true;
+      return;
+    }
+    els.verifyInput.value = id;
+    els.verifyError.hidden = true;
+    els.verifyResult.hidden = true;
+    els.verifySubmitBtn.disabled = true;
+
+    try {
+      const res = await fetch(`/v1/verify/${encodeURIComponent(id)}`, { cache: "no-store" });
+      let data = null;
+      try { data = await res.json(); } catch {}
+      if (!res.ok) {
+        const msg = (data && data.detail) || `Verification failed (HTTP ${res.status}).`;
+        throw new Error(msg);
+      }
+
+      const valid = Boolean(data.signature_valid);
+      els.verifyStatusBanner.classList.toggle("is-invalid", !valid);
+      els.verifyStatusIcon.innerHTML = valid
+        ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9 12 2 2 4-4.2"/></svg>`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>`;
+      els.verifyStatusTitle.textContent = valid ? "Signature Valid — Integrity Confirmed" : "Signature Invalid — Tampering Detected";
+      els.verifyStatusDesc.textContent = valid
+        ? "Canonical PostgreSQL payload matches its stored NIST FIPS 204 ML-DSA-65 signature."
+        : "The stored payload does not match the recorded ML-DSA-65 signature.";
+      els.verifyVerdictBadge.textContent = data.verdict || "UNKNOWN";
+      els.verifyVerdictBadge.dataset.verdict = data.verdict || "UNANALYZABLE";
+
+      els.vrReportId.textContent = data.report_id || id;
+      els.vrAlgorithm.textContent = data.algorithm || "—";
+      els.vrSigBytes.textContent = formatExactBytes(data.signature_bytes);
+      els.vrPubBytes.textContent = formatExactBytes(data.public_key_bytes);
+      els.vrCreatedAt.textContent = formatTimestamp(data.created_at);
+      els.vrSha256.textContent = data.media_sha256 || "—";
+      els.verifyRawJson.innerHTML = highlightJson(data);
+      els.verifyResult.hidden = false;
+    } catch (err) {
+      els.verifyError.textContent = err.message || String(err);
+      els.verifyError.hidden = false;
+    } finally {
+      els.verifySubmitBtn.disabled = false;
+    }
+  }
+
+  /* -------------------- Event Wiring -------------------- */
+  function bindEvents() {
+    els.tabBtnAnalyze.addEventListener("click", () => switchTab("analyze"));
+    els.tabBtnVerify.addEventListener("click", () => switchTab("verify"));
+
+    // Drop zone interactions
+    els.dropZone.addEventListener("click", (ev) => {
+      if (ev.target.closest("#clearFileBtn")) return;
+      if (!state.isBusy) els.fileInput.click();
+    });
+    els.dropZone.addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && !state.isBusy) {
+        ev.preventDefault();
+        els.fileInput.click();
+      }
+    });
+    els.fileInput.addEventListener("change", () => {
+      const f = els.fileInput.files && els.fileInput.files[0];
+      if (f) selectFile(f);
+    });
+
+    ["dragenter", "dragover"].forEach((evt) => {
+      els.dropZone.addEventListener(evt, (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!state.isBusy) els.dropZone.classList.add("is-dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach((evt) => {
+      els.dropZone.addEventListener(evt, (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        els.dropZone.classList.remove("is-dragover");
+      });
+    });
+    els.dropZone.addEventListener("drop", (ev) => {
+      const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (f) selectFile(f);
+    });
+
+    els.clearFileBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      resetFileSelection();
+    });
+
+    els.analyzeBtn.addEventListener("click", runAnalysis);
+    els.newAnalysisBtn.addEventListener("click", () => {
+      stopTimers();
+      state.isBusy = false;
+      els.resultsSection.hidden = true;
+      els.progressCard.hidden = true;
+      els.analyzeBtnLabel.textContent = "Run Forensic Analysis";
+      els.clearFileBtn.disabled = false;
+      resetFileSelection();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    els.downloadJsonBtn.addEventListener("click", downloadJsonReport);
+    els.reverifyBtn.addEventListener("click", () => {
+      switchTab("verify");
+      if (state.lastReportId) runVerification(state.lastReportId);
+    });
+
+    els.copyRawJsonBtn.addEventListener("click", () => {
+      if (!state.lastBundle) return;
+      copyText(JSON.stringify(state.lastBundle, null, 2), els.copyRawJsonBtn);
+    });
+
+    document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = $(btn.dataset.copyTarget);
+        if (target) copyText(target.textContent.trim(), btn);
+      });
+    });
+
+    els.verifyForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      runVerification();
+    });
+
+    window.addEventListener("beforeunload", () => {
+      stopTimers();
+      revokePreviewUrl();
+      destroyCharts();
+    });
+  }
+
+  /* -------------------- Init -------------------- */
+  bindEvents();
+  checkHealth();
+
+  const params = new URLSearchParams(window.location.search);
+  const verifyParam = params.get("verify");
+  if (verifyParam) {
+    switchTab("verify");
+    runVerification(verifyParam);
+  }
+})();

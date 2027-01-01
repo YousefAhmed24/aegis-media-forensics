@@ -7,11 +7,13 @@ from pathlib import Path
 
 import redis
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.db import get_report, init_db
 from app.pqc_signer import verify_payload
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/uploads"))
 ALLOWED_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wav", ".mp3", ".flac", ".m4a"}
@@ -26,6 +28,7 @@ async def lifespan(_: FastAPI):
     yield
 
 app = FastAPI(title="Aegis Media Forensics Gateway", version="1.0.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/v1/health")
 def health():
@@ -84,51 +87,6 @@ def verify_report(report_id: str):
         "created_at": rec["created_at"],
     }
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 def index():
-    return """
-    <!doctype html>
-    <html>
-    <head>
-      <meta charset="utf-8"><title>Aegis Media Forensics</title>
-      <style>
-        body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; background: #0f1117; color: #e6edf3; }
-        .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; }
-        button { background: #2f81f7; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; }
-        pre { background: #0d1117; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
-      </style>
-    </head>
-    <body>
-      <div class="card">
-        <h2>Aegis Media Forensics Gateway</h2>
-        <p>Upload an <code>.mp4</code> or <code>.wav</code> to run multimodal deepfake detection + ML-DSA-65 signing.</p>
-        <input type="file" id="fileInput" accept=".mp4,.mov,.avi,.mkv,.webm,.wav,.mp3,.flac,.m4a" />
-        <button onclick="upload()">Analyze</button>
-        <p id="status"></p>
-        <pre id="output"></pre>
-      </div>
-      <script>
-        async function upload() {
-          const f = document.getElementById('fileInput').files[0];
-          if (!f) return alert('Pick a file first');
-          document.getElementById('status').textContent = 'Uploading...';
-          const fd = new FormData(); fd.append('file', f);
-          const res = await fetch('/v1/analyze', { method: 'POST', body: fd });
-          const data = await res.json();
-          const jobId = data.job_id;
-          document.getElementById('status').textContent = 'Queued: ' + jobId;
-          const poll = setInterval(async () => {
-            const sr = await (await fetch('/v1/status/' + jobId)).json();
-            document.getElementById('status').textContent = 'Status: ' + sr.status;
-            if (sr.status === 'completed' || sr.status === 'failed') {
-              clearInterval(poll);
-              let verify = null;
-              if (sr.status === 'completed') verify = await (await fetch('/v1/verify/' + jobId)).json();
-              document.getElementById('output').textContent = JSON.stringify({ status: sr.status, verdict: sr.report?.fusion, verification: verify, error: sr.error }, null, 2);
-            }
-          }, 1500);
-        }
-      </script>
-    </body>
-    </html>
-    """
+    return FileResponse(STATIC_DIR / "index.html")

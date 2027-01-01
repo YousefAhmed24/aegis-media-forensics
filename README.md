@@ -71,7 +71,8 @@ aegis-media-forensics/
     ├── Dockerfile                # Python 3.11-slim + ffmpeg + libsndfile1
     ├── requirements.txt          # FastAPI, ONNX Runtime, MediaPipe, OpenCV, cryptography>=48
     └── app/
-        ├── main.py               # FastAPI REST endpoints & web UI
+        ├── main.py               # FastAPI REST endpoints & static UI mount
+        ├── static/               # Web UI (HTML, CSS, vanilla JS + Chart.js)
         ├── worker.py             # Redis queue consumer & pipeline orchestrator
         ├── model_loader.py       # One-time HF Hub download & caching
         ├── demuxer.py            # FFmpeg frame (2 FPS) & audio (16 kHz mono) extractor
