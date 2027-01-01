@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Aegis Media Forensics Gateway</title>
-  <meta name="description" content="Multimodal deepfake detection with NIST FIPS 204 ML-DSA-65 post-quantum chain of custody." />
+  <title>Aegis Media Forensics Gateway v2</title>
+  <meta name="description" content="Multimodal AI image, video, and audio deepfake detection with NIST FIPS 204 ML-DSA-65 post-quantum chain of custody." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -25,8 +25,8 @@
           </svg>
         </span>
         <span class="brand-text">
-          <span class="brand-name">Aegis Forensics</span>
-          <span class="brand-sub">Multimodal · ML-DSA-65</span>
+          <span class="brand-name">Aegis Forensics <span class="ver-pill">v2</span></span>
+          <span class="brand-sub">3-Model Multimodal · ML-DSA-65</span>
         </span>
       </a>
 
@@ -47,7 +47,7 @@
       </nav>
 
       <div class="topbar-meta">
-        <span id="healthBadge" class="health-pill" title="Checking gateway health">
+        <span id="healthBadge" class="health-pill" title="Checking gateway readiness">
           <span class="health-dot"></span>
           <span id="healthText">Checking…</span>
         </span>
@@ -62,29 +62,71 @@
   </header>
 
   <main class="container">
+    <!-- ==================== MODEL LOADING SCREEN ==================== -->
+    <section id="modelLoaderCard" class="card loader-card" hidden aria-live="polite">
+      <div class="loader-head">
+        <span id="loaderSpinner" class="spinner spinner-lg" aria-hidden="true"></span>
+        <div class="loader-copy">
+          <div id="loaderEyebrow" class="loader-eyebrow">Warming Up Inference Engines</div>
+          <h2 id="loaderTitle">Preparing forensics models…</h2>
+          <p id="loaderStage" class="loader-stage mono">Checking gateway readiness…</p>
+        </div>
+        <span id="loaderCountPill" class="mono-pill">0 / 3</span>
+      </div>
+
+      <div class="loader-track" role="progressbar" aria-valuemin="0" aria-valuemax="3" aria-valuenow="0" id="loaderProgressTrack">
+        <div id="loaderProgressFill" class="loader-fill"></div>
+      </div>
+
+      <div class="loader-stages">
+        <div class="loader-step" data-model-step="1">
+          <span class="ls-dot"></span>
+          <span>1. Face Deepfake (EfficientNet-B2 · 30.8 MB)</span>
+        </div>
+        <div class="loader-step" data-model-step="2">
+          <span class="ls-dot"></span>
+          <span>2. Full-Frame AI (ConvNeXt-Tiny · 106.2 MB)</span>
+        </div>
+        <div class="loader-step" data-model-step="3">
+          <span class="ls-dot"></span>
+          <span>3. Audio Spoof (Wav2Vec2-base · 378 MB)</span>
+        </div>
+      </div>
+
+      <p id="loaderNote" class="loader-note">First launch downloads ~515 MB of FP32 ONNX weights once from Hugging Face and caches them locally. You can select a file while models finish loading.</p>
+      <div id="loaderErrorBox" class="inline-alert is-error" role="alert" hidden></div>
+    </section>
+
     <!-- ==================== ANALYZE VIEW ==================== -->
     <section id="viewAnalyze" class="tab-panel is-active" role="tabpanel" aria-labelledby="tabBtnAnalyze">
       <section class="hero">
         <div class="hero-copy">
-          <div class="eyebrow">NIST FIPS 204 · FP32 ONNX · Zero-Retention Pipeline</div>
-          <h1>Verify audio &amp; video authenticity with cryptographic proof</h1>
+          <div class="eyebrow">NIST FIPS 204 · 3× FP32 ONNX · Zero-Retention Pipeline</div>
+          <h1>Verify image, video &amp; audio authenticity with cryptographic proof</h1>
           <p class="hero-desc">
-            Inspect media with <code>EfficientNet-B2</code> (vision) and <code>Wav2Vec2-base</code> (audio), visualize frame- and window-level risk against the 0.50 threshold, and sign every report with post-quantum <code>ML-DSA-65</code>.
+            Inspect media with <code>EfficientNet-B2</code> (faces), <code>ConvNeXt-Tiny</code> (full-frame AI images &amp; animations), and <code>Wav2Vec2-base</code> (audio), visualize risk against the 0.50 threshold, and sign every report with post-quantum <code>ML-DSA-65</code>.
           </p>
         </div>
         <div class="model-strip" aria-label="Model Benchmarks">
           <div class="model-chip">
             <span class="chip-dot chip-vision"></span>
             <div>
-              <div class="chip-title">Vision · EfficientNet-B2</div>
-              <div class="chip-meta">FakeAVCeleb 0.9996 AUC · Celeb-DF v2 0.7137 AUC</div>
+              <div class="chip-title">Face · EfficientNet-B2</div>
+              <div class="chip-meta">FakeAVCeleb 0.9996 AUC · Celeb-DF v2 0.7137</div>
+            </div>
+          </div>
+          <div class="model-chip">
+            <span class="chip-dot chip-scene"></span>
+            <div>
+              <div class="chip-title">Full-Frame AI · ConvNeXt-Tiny</div>
+              <div class="chip-meta">OpenFake Val 0.9800 AUC · Test 0.9021</div>
             </div>
           </div>
           <div class="model-chip">
             <span class="chip-dot chip-audio"></span>
             <div>
               <div class="chip-title">Audio · Wav2Vec2-base</div>
-              <div class="chip-meta">FakeAVCeleb 1.0000 AUC · ASVspoof 19 LA 0.9383 AUC</div>
+              <div class="chip-meta">FakeAVCeleb 1.0000 AUC · ASVspoof 19 0.9383</div>
             </div>
           </div>
         </div>
@@ -95,7 +137,7 @@
         <div class="upload-grid">
           <div class="upload-left">
             <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Upload media file by dropping or clicking to browse">
-              <input id="fileInput" type="file" accept=".mp4,.mov,.avi,.mkv,.webm,.wav,.mp3,.flac,.m4a" hidden />
+              <input id="fileInput" type="file" accept=".mp4,.mov,.avi,.mkv,.webm,.wav,.mp3,.flac,.m4a,.jpg,.jpeg,.png,.webp" hidden />
               <div id="dropEmpty" class="drop-empty">
                 <div class="drop-icon" aria-hidden="true">
                   <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -103,9 +145,10 @@
                     <path d="M5 17.5v2.8A2.7 2.7 0 0 0 7.7 23h12.6a2.7 2.7 0 0 0 2.7-2.7v-2.8" />
                   </svg>
                 </div>
-                <p class="drop-title">Drop a video or audio file here</p>
+                <p class="drop-title">Drop an image, video, or audio file here</p>
                 <p class="drop-subtitle">or <span class="link-accent">browse from your device</span></p>
                 <div class="ext-list" aria-label="Supported formats">
+                  <span>.jpg</span><span>.jpeg</span><span>.png</span><span>.webp</span>
                   <span>.mp4</span><span>.mov</span><span>.avi</span><span>.mkv</span><span>.webm</span>
                   <span>.wav</span><span>.mp3</span><span>.flac</span><span>.m4a</span>
                 </div>
@@ -156,6 +199,7 @@
               </svg>
               <span>Select media to inspect locally</span>
             </div>
+            <img id="imagePreview" class="image-player" alt="Local image preview" hidden />
             <video id="videoPreview" class="media-player" controls playsinline preload="metadata" hidden></video>
             <div id="audioPreviewWrap" class="audio-preview-wrap" hidden>
               <div class="audio-wave" aria-hidden="true">
@@ -204,8 +248,8 @@
           <li class="step" data-step="processing">
             <span class="step-node">3</span>
             <div class="step-body">
-              <span class="step-label">Demuxing &amp; Running ONNX</span>
-              <span class="step-detail" id="stepProcessingDetail">FFmpeg + B2 + Wav2Vec2</span>
+              <span class="step-label">Running ONNX Inference</span>
+              <span class="step-detail" id="stepProcessingDetail">B2 + ConvNeXt + Wav2Vec2</span>
             </div>
           </li>
           <li class="step" data-step="signed">
@@ -231,7 +275,7 @@
           <div class="verdict-main">
             <div id="verdictIcon" class="verdict-icon" aria-hidden="true"></div>
             <div class="verdict-copy">
-              <div class="verdict-eyebrow">Late Fusion Verdict</div>
+              <div class="verdict-eyebrow">3-Model Late Fusion Verdict</div>
               <div class="verdict-heading-row">
                 <h2 id="verdictTitle">AUTHENTIC</h2>
                 <span id="verdictTag" class="verdict-tag"></span>
@@ -255,13 +299,13 @@
           </div>
         </section>
 
-        <!-- Side-by-Side Vision & Audio Gauges -->
+        <!-- 3-Modality Probability Gauges -->
         <section class="gauges-grid">
           <article class="card gauge-card" id="visionCard">
             <div class="card-head">
               <div>
-                <h3 class="card-title"><span class="chip-dot chip-vision"></span>Vision Modality</h3>
-                <p class="card-sub">MediaPipe (20% margin, 224×224) · EfficientNet-B2 FP32</p>
+                <h3 class="card-title"><span class="chip-dot chip-vision"></span>Face Deepfake</h3>
+                <p class="card-sub">MediaPipe (224×224) · EfficientNet-B2 FP32</p>
               </div>
               <span id="visionStatusBadge" class="status-badge"></span>
             </div>
@@ -287,16 +331,51 @@
               </div>
             </div>
             <div id="visionFlagWrap" class="flagged-wrap" hidden>
-              <span class="flagged-label">Flagged timestamps (click to seek):</span>
+              <span class="flagged-label">Flagged face timestamps (click to seek):</span>
               <div id="visionFlagChips" class="chip-row"></div>
+            </div>
+          </article>
+
+          <article class="card gauge-card" id="sceneCard">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title"><span class="chip-dot chip-scene"></span>Full-Frame AI</h3>
+                <p class="card-sub">OpenFake (384×384) · ConvNeXt-Tiny FP32</p>
+              </div>
+              <span id="sceneStatusBadge" class="status-badge"></span>
+            </div>
+            <div class="gauge-layout">
+              <div class="gauge-svg-wrap" id="sceneGauge"></div>
+              <div class="gauge-stats">
+                <div class="metric-row">
+                  <span class="metric-label" id="sceneScoreLabel">Top-30% AI Prob</span>
+                  <span id="sceneScore" class="metric-value mono">—</span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-label">Peak AI Prob</span>
+                  <span id="sceneMax" class="metric-value mono">—</span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-label">Frames Analyzed</span>
+                  <span id="sceneCount" class="metric-value mono">—</span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-label">Flagged Frames</span>
+                  <span id="sceneFlagCount" class="metric-value mono">—</span>
+                </div>
+              </div>
+            </div>
+            <div id="sceneFlagWrap" class="flagged-wrap" hidden>
+              <span class="flagged-label">Flagged scene timestamps (click to seek):</span>
+              <div id="sceneFlagChips" class="chip-row"></div>
             </div>
           </article>
 
           <article class="card gauge-card" id="audioCard">
             <div class="card-head">
               <div>
-                <h3 class="card-title"><span class="chip-dot chip-audio"></span>Audio Modality</h3>
-                <p class="card-sub">3.0s windows (1.5s hop, 16 kHz) · Wav2Vec2-base FP32</p>
+                <h3 class="card-title"><span class="chip-dot chip-audio"></span>Audio Spoof</h3>
+                <p class="card-sub">3.0s windows (16 kHz) · Wav2Vec2-base FP32</p>
               </div>
               <span id="audioStatusBadge" class="status-badge"></span>
             </div>
@@ -336,7 +415,8 @@
               <p class="card-sub">Fake probability plotted against the <span class="mono">0.50</span> decision threshold. Click any point or bar to jump the local preview player.</p>
             </div>
             <div class="legend-inline">
-              <span class="legend-item"><i class="lg-dot lg-vision"></i>Vision (2 FPS)</span>
+              <span class="legend-item"><i class="lg-dot lg-vision"></i>Face (2 FPS)</span>
+              <span class="legend-item"><i class="lg-dot lg-scene"></i>Full-Frame AI (≤16f)</span>
               <span class="legend-item"><i class="lg-dot lg-audio"></i>Audio (3.0s hop 1.5s)</span>
               <span class="legend-item"><i class="lg-dot lg-flag"></i>≥ 0.50 Flagged</span>
               <span class="legend-item"><i class="lg-dash"></i>Threshold</span>
@@ -346,13 +426,13 @@
           <div class="charts-grid">
             <div class="chart-panel">
               <div class="chart-panel-head">
-                <span>Vision Frame Timeline</span>
+                <span>Visual &amp; Full-Frame AI Timeline</span>
                 <span class="chart-axis-note">time_sec → fake_prob</span>
               </div>
               <div class="chart-box" id="visionChartBox">
-                <canvas id="visionChart" aria-label="Vision fake probability timeline chart"></canvas>
+                <canvas id="visionChart" aria-label="Face and full-frame AI fake probability timeline chart"></canvas>
                 <div id="visionChartFallback" class="chart-fallback" hidden></div>
-                <div id="visionChartEmpty" class="chart-empty" hidden>No facial frames available for timeline plotting.</div>
+                <div id="visionChartEmpty" class="chart-empty" hidden>No visual frames available for timeline plotting.</div>
               </div>
             </div>
 
@@ -418,7 +498,7 @@
             <div class="kv-box">
               <div class="kv-label-row">
                 <span class="kv-label">Recorded At</span>
-                <span class="kv-tag">PostgreSQL</span>
+                <span id="custodyDbTag" class="kv-tag">PostgreSQL</span>
               </div>
               <code id="custodyCreatedAt" class="kv-value">—</code>
             </div>
@@ -496,7 +576,7 @@
         <div class="hero-copy">
           <div class="eyebrow">Independent Cryptographic Re-Verification</div>
           <h1>Verify an existing forensic report ID</h1>
-          <p class="hero-desc">
+          <p id="verifyHeroDesc" class="hero-desc">
             Queries PostgreSQL for the canonical report payload and re-verifies its stored NIST FIPS 204 <code>ML-DSA-65</code> signature in real time via <code>GET /v1/verify/{report_id}</code>.
           </p>
         </div>
@@ -590,7 +670,7 @@
 
   <footer class="footer">
     <div class="footer-inner">
-      <span>Aegis Media Forensics Gateway v1.0</span>
+      <span>Aegis Media Forensics Gateway v2.0</span>
       <span class="meta-sep">·</span>
       <span>Weights: <a href="https://huggingface.co/Neg4w4tt/aegis-forensics-models" target="_blank" rel="noopener">Neg4w4tt/aegis-forensics-models</a></span>
       <span class="meta-sep">·</span>

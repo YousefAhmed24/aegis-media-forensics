@@ -1,37 +1,39 @@
 (() => {
   "use strict";
 
+  const ALLOWED_IMAGE = new Set([".jpg", ".jpeg", ".png", ".webp"]);
   const ALLOWED_VIDEO = new Set([".mp4", ".mov", ".avi", ".mkv", ".webm"]);
   const ALLOWED_AUDIO = new Set([".wav", ".mp3", ".flac", ".m4a"]);
-  const ALLOWED_ALL = new Set([...ALLOWED_VIDEO, ...ALLOWED_AUDIO]);
+  const ALLOWED_ALL = new Set([...ALLOWED_IMAGE, ...ALLOWED_VIDEO, ...ALLOWED_AUDIO]);
 
   const POLL_INTERVAL_MS = 1500;
+  const HEALTH_POLL_MS = 1500;
   const MAX_POLL_ERRORS = 4;
 
   const VERDICT_META = {
     AUTHENTIC: {
       tag: "Low Risk",
-      summary: "Both available modalities stayed below the 0.50 synthetic probability threshold.",
+      summary: "All available modalities stayed below the 0.50 synthetic probability threshold.",
       icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9 12 2 2 4-4.2"/></svg>`,
     },
     VISUAL_MANIPULATION: {
       tag: "Visual Risk",
-      summary: "Visual face crops exceeded the 0.50 fake probability threshold while audio stayed below threshold or unavailable.",
+      summary: "Face deepfake or full-frame AI detectors exceeded the 0.50 threshold while audio stayed below threshold or unavailable.",
       icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19.5h18.4L12 3Z"/><path d="M12 9.5v4.5m0 3h.01"/></svg>`,
     },
     AUDIO_SPOOF: {
       tag: "Audio Risk",
-      summary: "Audio speech windows exceeded the 0.50 spoof probability threshold while vision stayed below threshold or unavailable.",
+      summary: "Audio speech windows exceeded the 0.50 spoof probability threshold while visual detectors stayed below threshold or unavailable.",
       icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19.5h18.4L12 3Z"/><path d="M12 9.5v4.5m0 3h.01"/></svg>`,
     },
     FULL_SYNTHETIC: {
       tag: "Critical Risk",
-      summary: "Both visual face frames and audio windows exceeded the 0.50 synthetic probability threshold.",
+      summary: "Visual detection (face or full-frame AI) and audio detection both exceeded the 0.50 synthetic probability threshold.",
       icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>`,
     },
     UNANALYZABLE: {
       tag: "No Signal",
-      summary: "Neither a detectable face nor a usable audio stream was found in the uploaded media.",
+      summary: "No decodable image, detectable face, or usable audio stream was found in the uploaded media.",
       icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2-2.4 3.4m0 2.8h.01"/></svg>`,
     },
   };
@@ -41,9 +43,13 @@
     previewUrl: null,
     activeMediaEl: null,
     pollTimer: null,
+    healthTimer: null,
     elapsedTimer: null,
     startTimeMs: 0,
     isBusy: false,
+    modelsReady: false,
+    initError: null,
+    deployMode: "compose",
     visionChart: null,
     audioChart: null,
     lastBundle: null,
@@ -62,6 +68,17 @@
     healthBadge: $("healthBadge"),
     healthText: $("healthText"),
 
+    modelLoaderCard: $("modelLoaderCard"),
+    loaderSpinner: $("loaderSpinner"),
+    loaderEyebrow: $("loaderEyebrow"),
+    loaderTitle: $("loaderTitle"),
+    loaderStage: $("loaderStage"),
+    loaderCountPill: $("loaderCountPill"),
+    loaderProgressTrack: $("loaderProgressTrack"),
+    loaderProgressFill: $("loaderProgressFill"),
+    loaderNote: $("loaderNote"),
+    loaderErrorBox: $("loaderErrorBox"),
+
     dropZone: $("dropZone"),
     fileInput: $("fileInput"),
     dropEmpty: $("dropEmpty"),
@@ -79,6 +96,7 @@
     limitsNote: $("limitsNote"),
 
     previewPlaceholder: $("previewPlaceholder"),
+    imagePreview: $("imagePreview"),
     videoPreview: $("videoPreview"),
     audioPreviewWrap: $("audioPreviewWrap"),
     audioPreview: $("audioPreview"),
@@ -118,6 +136,16 @@
     visionFlagWrap: $("visionFlagWrap"),
     visionFlagChips: $("visionFlagChips"),
 
+    sceneStatusBadge: $("sceneStatusBadge"),
+    sceneGauge: $("sceneGauge"),
+    sceneScoreLabel: $("sceneScoreLabel"),
+    sceneScore: $("sceneScore"),
+    sceneMax: $("sceneMax"),
+    sceneCount: $("sceneCount"),
+    sceneFlagCount: $("sceneFlagCount"),
+    sceneFlagWrap: $("sceneFlagWrap"),
+    sceneFlagChips: $("sceneFlagChips"),
+
     audioStatusBadge: $("audioStatusBadge"),
     audioGauge: $("audioGauge"),
     audioMean: $("audioMean"),
@@ -139,6 +167,7 @@
     custodyReportId: $("custodyReportId"),
     custodySigBytes: $("custodySigBytes"),
     custodyPubBytes: $("custodyPubBytes"),
+    custodyDbTag: $("custodyDbTag"),
     custodyCreatedAt: $("custodyCreatedAt"),
     custodySha256: $("custodySha256"),
     downloadJsonBtn: $("downloadJsonBtn"),
@@ -150,6 +179,7 @@
     rawJsonPre: $("rawJsonPre"),
     copyRawJsonBtn: $("copyRawJsonBtn"),
 
+    verifyHeroDesc: $("verifyHeroDesc"),
     verifyForm: $("verifyForm"),
     verifyInput: $("verifyInput"),
     verifySubmitBtn: $("verifySubmitBtn"),
@@ -190,11 +220,6 @@
 
   function formatExactBytes(n) {
     return typeof n === "number" && Number.isFinite(n) ? `${n.toLocaleString()} B` : "—";
-  }
-
-  function formatPct(prob) {
-    if (typeof prob !== "number" || !Number.isFinite(prob)) return "N/A";
-    return `${(prob * 100).toFixed(1)}%`;
   }
 
   function formatProb(prob) {
@@ -280,7 +305,43 @@
     }
   }
 
-  /* -------------------- Tabs & Health -------------------- */
+  function isStandalone() {
+    return state.deployMode === "standalone";
+  }
+
+  function syncAnalyzeButton() {
+    if (state.isBusy) {
+      els.analyzeBtn.disabled = true;
+      els.analyzeBtnLabel.textContent = "Analyzing…";
+      return;
+    }
+    if (state.initError) {
+      els.analyzeBtn.disabled = true;
+      els.analyzeBtnLabel.textContent = "Models Unavailable";
+      return;
+    }
+    if (!state.modelsReady) {
+      els.analyzeBtn.disabled = true;
+      els.analyzeBtnLabel.textContent = "Loading Models…";
+      return;
+    }
+    els.analyzeBtn.disabled = !state.selectedFile;
+    els.analyzeBtnLabel.textContent = "Run Forensic Analysis";
+  }
+
+  function applyModeLabels() {
+    const standalone = isStandalone();
+    if (!state.isBusy && els.resultsSection.hidden) {
+      els.stepQueuedDetail.textContent = standalone ? "In-process queue" : "Redis job queue";
+      els.stepSignedDetail.textContent = standalone ? "ML-DSA-65 + SQLite" : "ML-DSA-65 + Postgres";
+    }
+    els.custodyDbTag.textContent = standalone ? "SQLite (WAL)" : "PostgreSQL";
+    els.verifyHeroDesc.innerHTML = standalone
+      ? `Queries SQLite for the canonical report payload and re-verifies its stored NIST FIPS 204 <code>ML-DSA-65</code> signature in real time via <code>GET /v1/verify/{report_id}</code>.`
+      : `Queries PostgreSQL for the canonical report payload and re-verifies its stored NIST FIPS 204 <code>ML-DSA-65</code> signature in real time via <code>GET /v1/verify/{report_id}</code>.`;
+  }
+
+  /* -------------------- Tabs, Readiness & Limits -------------------- */
   function switchTab(tab) {
     const isVerify = tab === "verify";
     els.tabBtnAnalyze.classList.toggle("is-active", !isVerify);
@@ -291,22 +352,96 @@
     els.viewVerify.hidden = !isVerify;
   }
 
+  function updateLoaderSteps(stageText, hasError) {
+    const match = String(stageText || "").match(/\((\d)\s*\/\s*3\)/);
+    const activeNum = match ? Number(match[1]) : 0;
+    const fillPct = hasError ? 100 : activeNum > 0 ? Math.round(((activeNum - 0.35) / 3) * 100) : 12;
+    els.loaderProgressFill.style.width = `${fillPct}%`;
+    els.loaderProgressTrack.setAttribute("aria-valuenow", String(Math.max(0, activeNum - 1)));
+    els.loaderCountPill.textContent = activeNum > 0 ? `${activeNum} / 3` : "0 / 3";
+
+    els.modelLoaderCard.querySelectorAll(".loader-step").forEach((el) => {
+      const n = Number(el.dataset.modelStep);
+      el.classList.remove("is-active", "is-done", "is-error");
+      if (hasError && n === activeNum) el.classList.add("is-error");
+      else if (activeNum > 0 && n < activeNum) el.classList.add("is-done");
+      else if (activeNum > 0 && n === activeNum) el.classList.add("is-active");
+    });
+  }
+
+  function stopHealthPoll() {
+    if (state.healthTimer) {
+      clearTimeout(state.healthTimer);
+      state.healthTimer = null;
+    }
+  }
+
   async function checkHealth() {
+    stopHealthPoll();
     try {
       const res = await fetch("/v1/health", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (data.status === "ok") {
-        els.healthBadge.className = "health-pill is-ok";
-        els.healthText.textContent = "Gateway Ready";
-        els.healthBadge.title = "GET /v1/health returned ok";
+
+      const ready = typeof data.models_ready === "boolean" ? data.models_ready : data.status === "ok";
+      const stage = data.loading_stage || (ready ? "Ready" : "Loading models…");
+      const err = data.init_error || null;
+
+      state.modelsReady = ready;
+      state.initError = err;
+
+      if (err) {
+        els.healthBadge.className = "health-pill is-down";
+        els.healthText.textContent = "Models Failed";
+        els.healthBadge.title = err;
+
+        els.modelLoaderCard.hidden = false;
+        els.modelLoaderCard.classList.add("is-error");
+        els.loaderSpinner.hidden = true;
+        els.loaderEyebrow.textContent = "Initialization Error";
+        els.loaderTitle.textContent = "Failed to load forensics models";
+        els.loaderStage.textContent = stage;
+        els.loaderErrorBox.textContent = err;
+        els.loaderErrorBox.hidden = false;
+        updateLoaderSteps(stage, true);
+        syncAnalyzeButton();
         return;
       }
-      throw new Error("Unexpected response");
+
+      if (ready) {
+        els.healthBadge.className = "health-pill is-ok";
+        els.healthText.textContent = "Gateway Ready";
+        els.healthBadge.title = "GET /v1/health — all models ready";
+        els.modelLoaderCard.hidden = true;
+        els.modelLoaderCard.classList.remove("is-error");
+        els.loaderErrorBox.hidden = true;
+        syncAnalyzeButton();
+        return;
+      }
+
+      // Still loading models
+      els.healthBadge.className = "health-pill is-loading";
+      els.healthText.textContent = "Loading Models…";
+      els.healthBadge.title = stage;
+
+      els.modelLoaderCard.hidden = false;
+      els.modelLoaderCard.classList.remove("is-error");
+      els.loaderSpinner.hidden = false;
+      els.loaderEyebrow.textContent = "Warming Up Inference Engines";
+      els.loaderTitle.textContent = "Preparing forensics models…";
+      els.loaderStage.textContent = stage;
+      els.loaderErrorBox.hidden = true;
+      updateLoaderSteps(stage, false);
+      syncAnalyzeButton();
+
+      state.healthTimer = setTimeout(checkHealth, HEALTH_POLL_MS);
     } catch {
+      state.modelsReady = false;
       els.healthBadge.className = "health-pill is-down";
       els.healthText.textContent = "Offline";
       els.healthBadge.title = "Could not reach GET /v1/health";
+      syncAnalyzeButton();
+      state.healthTimer = setTimeout(checkHealth, HEALTH_POLL_MS * 2);
     }
   }
 
@@ -321,10 +456,14 @@
       if (typeof data.rate_limit_per_min === "number" && data.rate_limit_per_min >= 0) {
         state.rateLimitPerMin = data.rate_limit_per_min;
       }
+      if (data.mode === "standalone" || data.mode === "compose") {
+        state.deployMode = data.mode;
+      }
       const parts = [`Max ${state.maxUploadMb} MB`];
       if (state.rateLimitPerMin > 0) parts.push(`${state.rateLimitPerMin} uploads/min`);
       parts.push("files purged after inference");
       els.limitsNote.textContent = `${parts.join(" · ")}.`;
+      applyModeLabels();
     } catch {
       // Keep default display text when limits endpoint isn't reachable
     }
@@ -347,6 +486,7 @@
       state.previewUrl = null;
     }
     state.activeMediaEl = null;
+    els.imagePreview.removeAttribute("src");
     els.videoPreview.removeAttribute("src");
     els.videoPreview.load();
     els.audioPreview.removeAttribute("src");
@@ -362,11 +502,12 @@
     els.dropEmpty.hidden = false;
     els.dropSelected.hidden = true;
     els.dropZone.classList.remove("has-file");
-    els.analyzeBtn.disabled = true;
     els.previewPlaceholder.hidden = false;
+    els.imagePreview.hidden = true;
     els.videoPreview.hidden = true;
     els.audioPreviewWrap.hidden = true;
     els.previewCodecNote.hidden = true;
+    syncAnalyzeButton();
   }
 
   function selectFile(file) {
@@ -393,6 +534,7 @@
     revokePreviewUrl();
     state.selectedFile = file;
 
+    const isImage = ALLOWED_IMAGE.has(ext);
     const isAudio = ALLOWED_AUDIO.has(ext);
     els.dropEmpty.hidden = true;
     els.dropSelected.hidden = false;
@@ -400,19 +542,34 @@
     els.fileName.textContent = file.name;
     els.fileExtBadge.textContent = ext.replace(".", "").toUpperCase();
     els.fileSize.textContent = formatBytes(file.size);
-    els.fileStreamType.textContent = isAudio ? "Audio Track" : "Video Container";
+    els.fileStreamType.textContent = isImage ? "Image File" : isAudio ? "Audio Track" : "Video Container";
+
     els.fileKindIcon.classList.toggle("is-audio", isAudio);
-    els.fileKindIcon.innerHTML = isAudio
-      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 10v4m4-7v10m4-12v14m4-9v4m4-5v6"/></svg>`
-      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="14" height="14" rx="2.5"/><path d="m17 10 4-2.5v9L17 14v-4Z"/></svg>`;
+    els.fileKindIcon.classList.toggle("is-image", isImage);
+    if (isImage) {
+      els.fileKindIcon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-6 6-2-2-5 5"/></svg>`;
+    } else if (isAudio) {
+      els.fileKindIcon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 10v4m4-7v10m4-12v14m4-9v4m4-5v6"/></svg>`;
+    } else {
+      els.fileKindIcon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="14" height="14" rx="2.5"/><path d="m17 10 4-2.5v9L17 14v-4Z"/></svg>`;
+    }
 
     const url = URL.createObjectURL(file);
     state.previewUrl = url;
     els.previewPlaceholder.hidden = true;
     els.previewCodecNote.hidden = true;
+    els.imagePreview.hidden = true;
+    els.videoPreview.hidden = true;
+    els.audioPreviewWrap.hidden = true;
 
-    if (isAudio) {
-      els.videoPreview.hidden = true;
+    if (isImage) {
+      els.imagePreview.hidden = false;
+      els.imagePreview.src = url;
+      state.activeMediaEl = null;
+      els.imagePreview.onerror = () => {
+        els.previewCodecNote.hidden = false;
+      };
+    } else if (isAudio) {
       els.audioPreviewWrap.hidden = false;
       els.audioPreview.src = url;
       state.activeMediaEl = els.audioPreview;
@@ -420,7 +577,6 @@
         els.previewCodecNote.hidden = false;
       };
     } else {
-      els.audioPreviewWrap.hidden = true;
       els.videoPreview.hidden = false;
       els.videoPreview.src = url;
       state.activeMediaEl = els.videoPreview;
@@ -429,8 +585,8 @@
       };
     }
 
-    els.analyzeBtn.disabled = false;
     els.newAnalysisBtn.hidden = true;
+    syncAnalyzeButton();
   }
 
   /* -------------------- Stepper & Polling -------------------- */
@@ -446,6 +602,7 @@
   }
 
   function resetStepper() {
+    const standalone = isStandalone();
     els.pipelineError.hidden = true;
     els.pipelineError.textContent = "";
     els.uploadProgressBarWrap.hidden = false;
@@ -453,9 +610,9 @@
     els.progressSpinner.hidden = false;
     els.jobIdPill.hidden = true;
     setStepState("uploading", "active", "0%");
-    setStepState("queued", null, "Redis job queue");
-    setStepState("processing", null, "FFmpeg + B2 + Wav2Vec2");
-    setStepState("signed", null, "ML-DSA-65 + Postgres");
+    setStepState("queued", null, standalone ? "In-process queue" : "Redis job queue");
+    setStepState("processing", null, "B2 + ConvNeXt + Wav2Vec2");
+    setStepState("signed", null, standalone ? "ML-DSA-65 + SQLite" : "ML-DSA-65 + Postgres");
   }
 
   function stopTimers() {
@@ -530,18 +687,17 @@
     els.pipelineError.textContent = message;
     els.pipelineError.hidden = false;
     if (failedStep) setStepState(failedStep, "error", "Failed");
-    els.analyzeBtn.disabled = !state.selectedFile;
-    els.analyzeBtnLabel.textContent = "Retry Analysis";
+    syncAnalyzeButton();
+    if (state.modelsReady && state.selectedFile) els.analyzeBtnLabel.textContent = "Retry Analysis";
     els.newAnalysisBtn.hidden = false;
     els.clearFileBtn.disabled = false;
   }
 
   async function runAnalysis() {
-    if (!state.selectedFile || state.isBusy) return;
+    if (!state.selectedFile || state.isBusy || !state.modelsReady) return;
     stopTimers();
     state.isBusy = true;
-    els.analyzeBtn.disabled = true;
-    els.analyzeBtnLabel.textContent = "Analyzing…";
+    syncAnalyzeButton();
     els.clearFileBtn.disabled = true;
     els.newAnalysisBtn.hidden = true;
     els.resultsSection.hidden = true;
@@ -587,7 +743,7 @@
         if (sr.status === "queued") {
           setStepState("queued", "active", "Waiting in queue");
           els.progressTitle.textContent = "Queued for Analysis";
-          els.progressSubtitle.textContent = "Waiting for an available forensics worker…";
+          els.progressSubtitle.textContent = "Waiting for the forensics worker…";
           state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
           return;
         }
@@ -595,8 +751,8 @@
         if (sr.status === "processing") {
           setStepState("queued", "done", "Dequeued");
           setStepState("processing", "active", "Running ONNX");
-          els.progressTitle.textContent = "Demuxing & Running ONNX";
-          els.progressSubtitle.textContent = "Extracting 2 FPS frames & 16 kHz audio, scoring with EfficientNet-B2 and Wav2Vec2-base…";
+          els.progressTitle.textContent = "Running ONNX Inference";
+          els.progressSubtitle.textContent = "Scoring with EfficientNet-B2, ConvNeXt-Tiny, and/or Wav2Vec2-base…";
           state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
           return;
         }
@@ -607,11 +763,12 @@
         }
 
         if (sr.status === "completed") {
+          const dbLabel = isStandalone() ? "SQLite" : "PostgreSQL";
           setStepState("queued", "done", "Dequeued");
           setStepState("processing", "done", formatSec(sr.report?.processing_time_sec));
           setStepState("signed", "active", "Verifying signature");
           els.progressTitle.textContent = "Verifying ML-DSA-65 Signature";
-          els.progressSubtitle.textContent = "Re-verifying canonical JSON payload against PostgreSQL…";
+          els.progressSubtitle.textContent = `Re-verifying canonical JSON payload against ${dbLabel}…`;
 
           let verification = null;
           let verifyErrMsg = null;
@@ -641,8 +798,7 @@
             els.progressSubtitle.textContent = verifyErrMsg || "Report completed.";
           }
 
-          els.analyzeBtn.disabled = false;
-          els.analyzeBtnLabel.textContent = "Run Forensic Analysis";
+          syncAnalyzeButton();
           els.newAnalysisBtn.hidden = false;
           els.clearFileBtn.disabled = false;
 
@@ -690,8 +846,8 @@
                 stroke="#475569" stroke-width="2" stroke-dasharray="3 2" />
           <text x="${cx}" y="${cy - 18}" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">N/A</text>
           <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#475569" font-family="Inter, sans-serif" font-size="11">Unavailable</text>
-          <text x="${startX}" y="${cy + 18}" text-anchor="middle" fill="#475569" font-family="JetBrains Mono, monospace" font-size="10">0%</text>
-          <text x="${endX}" y="${cy + 18}" text-anchor="middle" fill="#475569" font-family="JetBrains Mono, monospace" font-size="10">100%</text>
+          <text x="${startX}" y="${cy + 18}" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="10">0%</text>
+          <text x="${endX}" y="${cy + 18}" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="10">100%</text>
         </svg>`;
       return;
     }
@@ -758,29 +914,38 @@
     }
   }
 
-  function renderSvgLineFallback(el, items, threshold, color) {
+  function renderSvgVisualFallback(el, vItems, sItems, threshold) {
     const w = 500;
     const h = 210;
     const pad = { l: 38, r: 16, t: 16, b: 28 };
     const iw = w - pad.l - pad.r;
     const ih = h - pad.t - pad.b;
-    const maxT = Math.max(1, items[items.length - 1].time_sec || 1);
-    const xOf = (t) => pad.l + (items.length === 1 ? iw / 2 : (t / maxT) * iw);
+    const allT = [...vItems.map((d) => d.time_sec), ...sItems.map((d) => d.t)];
+    const maxT = Math.max(1, ...allT);
+    const xOf = (t) => pad.l + (allT.length <= 1 ? iw / 2 : (t / maxT) * iw);
     const yOf = (p) => pad.t + (1 - Math.max(0, Math.min(1, p))) * ih;
-    const pts = items.map((d) => `${xOf(d.time_sec).toFixed(1)},${yOf(d.fake_prob).toFixed(1)}`).join(" ");
     const ty = yOf(threshold).toFixed(1);
-    const circles = items
-      .map((d) => {
-        const flagged = d.fake_prob >= threshold;
-        return `<circle cx="${xOf(d.time_sec).toFixed(1)}" cy="${yOf(d.fake_prob).toFixed(1)}" r="3.5" fill="${flagged ? "#ef4444" : color}"><title>${d.time_sec}s: ${(d.fake_prob * 100).toFixed(1)}%</title></circle>`;
-      })
-      .join("");
+
+    const drawSeries = (arr, xKey, yKey, color, dashed) => {
+      if (!arr.length) return "";
+      const pts = arr.map((d) => `${xOf(d[xKey]).toFixed(1)},${yOf(d[yKey]).toFixed(1)}`).join(" ");
+      const dashAttr = dashed ? `stroke-dasharray="5 3"` : "";
+      const line = arr.length > 1 ? `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" ${dashAttr}/>` : "";
+      const circles = arr
+        .map((d) => {
+          const flagged = d[yKey] >= threshold;
+          return `<circle cx="${xOf(d[xKey]).toFixed(1)}" cy="${yOf(d[yKey]).toFixed(1)}" r="3.5" fill="${flagged ? "#ef4444" : color}"><title>${d[xKey]}s: ${(d[yKey] * 100).toFixed(1)}%</title></circle>`;
+        })
+        .join("");
+      return line + circles;
+    };
+
     el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:100%;">
       <line x1="${pad.l}" y1="${ty}" x2="${w - pad.r}" y2="${ty}" stroke="#f59e0b" stroke-dasharray="5 4" stroke-width="1.5"/>
       <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${h - pad.b}" stroke="#1e2736"/>
       <line x1="${pad.l}" y1="${h - pad.b}" x2="${w - pad.r}" y2="${h - pad.b}" stroke="#1e2736"/>
-      <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"/>
-      ${circles}
+      ${drawSeries(vItems, "time_sec", "fake_prob", "#38bdf8", false)}
+      ${drawSeries(sItems, "t", "prob", "#2dd4bf", true)}
       <text x="${pad.l - 6}" y="${pad.t + 6}" text-anchor="end" fill="#64748b" font-size="10">1.0</text>
       <text x="${pad.l - 6}" y="${Number(ty) + 3}" text-anchor="end" fill="#f59e0b" font-size="10">0.5</text>
       <text x="${pad.l - 6}" y="${h - pad.b}" text-anchor="end" fill="#64748b" font-size="10">0.0</text>
@@ -820,12 +985,17 @@
     destroyCharts();
     const threshold = typeof report.fusion?.threshold === "number" ? report.fusion.threshold : 0.5;
     const vTimeline = Array.isArray(report.vision?.timeline) ? report.vision.timeline : [];
+    const sTimeline = Array.isArray(report.fusion?.scene_timeline)
+      ? report.fusion.scene_timeline
+      : Array.isArray(report.scene?.scene_timeline)
+        ? report.scene.scene_timeline
+        : [];
     const aTimeline = Array.isArray(report.audio?.timeline) ? report.audio.timeline : [];
     const hasChartJs = typeof window.Chart === "function";
     const thresholdPlugin = makeThresholdPlugin(threshold);
 
-    // Vision Chart
-    if (!vTimeline.length) {
+    // Visual + Full-Frame AI Chart (linear X-axis in seconds so both series align cleanly)
+    if (!vTimeline.length && !sTimeline.length) {
       els.visionChart.hidden = true;
       els.visionChartFallback.hidden = true;
       els.visionChartEmpty.hidden = false;
@@ -833,48 +1003,73 @@
       els.visionChart.hidden = true;
       els.visionChartEmpty.hidden = true;
       els.visionChartFallback.hidden = false;
-      renderSvgLineFallback(els.visionChartFallback, vTimeline, threshold, "#38bdf8");
+      renderSvgVisualFallback(els.visionChartFallback, vTimeline, sTimeline, threshold);
     } else {
       els.visionChartEmpty.hidden = true;
       els.visionChartFallback.hidden = true;
       els.visionChart.hidden = false;
-      const pointColors = vTimeline.map((p) => (p.fake_prob >= threshold ? "#ef4444" : "#38bdf8"));
+
+      const datasets = [];
+      if (vTimeline.length) {
+        const vColors = vTimeline.map((p) => (p.fake_prob >= threshold ? "#ef4444" : "#38bdf8"));
+        datasets.push({
+          label: "Face Deepfake",
+          data: vTimeline.map((p) => ({ x: p.time_sec, y: p.fake_prob })),
+          borderColor: "#38bdf8",
+          borderWidth: 2,
+          backgroundColor: (ctx) => {
+            const { chartArea, ctx: c } = ctx.chart;
+            if (!chartArea) return "rgba(56, 189, 248, 0.14)";
+            const grad = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+            grad.addColorStop(0, "rgba(56, 189, 248, 0.24)");
+            grad.addColorStop(1, "rgba(56, 189, 248, 0.01)");
+            return grad;
+          },
+          fill: true,
+          tension: 0.24,
+          pointBackgroundColor: vColors,
+          pointBorderColor: vColors,
+          pointRadius: vTimeline.length > 60 ? 2 : 3.5,
+          pointHoverRadius: 6,
+        });
+      }
+      if (sTimeline.length) {
+        const sColors = sTimeline.map((p) => (p.prob >= threshold ? "#ef4444" : "#2dd4bf"));
+        datasets.push({
+          label: "Full-Frame AI",
+          data: sTimeline.map((p) => ({ x: p.t, y: p.prob })),
+          borderColor: "#2dd4bf",
+          borderWidth: 2,
+          borderDash: [5, 3],
+          backgroundColor: "rgba(45, 212, 191, 0.08)",
+          fill: !vTimeline.length,
+          tension: 0.2,
+          pointStyle: "rectRot",
+          pointBackgroundColor: sColors,
+          pointBorderColor: sColors,
+          pointRadius: 4.5,
+          pointHoverRadius: 7,
+        });
+      }
+
+      const maxTime = Math.max(
+        1,
+        ...vTimeline.map((p) => p.time_sec),
+        ...sTimeline.map((p) => p.t)
+      );
+
       state.visionChart = new window.Chart(els.visionChart.getContext("2d"), {
         type: "line",
-        data: {
-          labels: vTimeline.map((p) => `${p.time_sec}s`),
-          datasets: [
-            {
-              label: "Vision fake_prob",
-              data: vTimeline.map((p) => p.fake_prob),
-              borderColor: "#38bdf8",
-              borderWidth: 2,
-              backgroundColor: (ctx) => {
-                const { chartArea, ctx: c } = ctx.chart;
-                if (!chartArea) return "rgba(56, 189, 248, 0.14)";
-                const grad = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-                grad.addColorStop(0, "rgba(56, 189, 248, 0.28)");
-                grad.addColorStop(1, "rgba(56, 189, 248, 0.01)");
-                return grad;
-              },
-              fill: true,
-              tension: 0.26,
-              pointBackgroundColor: pointColors,
-              pointBorderColor: pointColors,
-              pointRadius: vTimeline.length > 60 ? 2 : 3.5,
-              pointHoverRadius: 6,
-            },
-          ],
-        },
+        data: { datasets },
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          interaction: { mode: "index", intersect: false },
+          interaction: { mode: "nearest", intersect: false },
           onClick: (_evt, elements) => {
-            if (elements.length) {
-              const pt = vTimeline[elements[0].index];
-              if (pt) seekPreview(pt.time_sec);
-            }
+            if (!elements.length) return;
+            const el = elements[0];
+            const raw = datasets[el.datasetIndex]?.data[el.index];
+            if (raw && Number.isFinite(raw.x)) seekPreview(raw.x);
           },
           scales: {
             y: {
@@ -890,10 +1085,14 @@
               border: { color: "#1e2736" },
             },
             x: {
+              type: "linear",
+              min: 0,
+              max: maxTime,
               ticks: {
                 color: "#64748b",
                 maxTicksLimit: 8,
                 font: { family: "JetBrains Mono, monospace", size: 10 },
+                callback: (v) => `${Number(v).toFixed(v < 10 ? 1 : 0)}s`,
               },
               grid: { display: false },
               border: { color: "#1e2736" },
@@ -911,10 +1110,10 @@
               bodyFont: { family: "JetBrains Mono, monospace", size: 11 },
               padding: 10,
               callbacks: {
-                title: (items) => `Frame @ ${vTimeline[items[0].dataIndex].time_sec.toFixed(2)}s`,
+                title: (items) => `t = ${Number(items[0].parsed.x).toFixed(2)}s`,
                 label: (item) => {
-                  const val = Number(item.raw);
-                  return `fake_prob: ${val.toFixed(4)} (${(val * 100).toFixed(1)}%) — ${val >= threshold ? "FLAGGED" : "OK"}`;
+                  const val = Number(item.parsed.y);
+                  return `${item.dataset.label}: ${val.toFixed(4)} (${(val * 100).toFixed(1)}%) — ${val >= threshold ? "FLAGGED" : "OK"}`;
                 },
               },
             },
@@ -1053,6 +1252,13 @@
     const report = statusRes.report || {};
     const fusion = report.fusion || {};
     const vision = report.vision || { available: false, faces_detected: 0, mean_prob: null, timeline: [] };
+    const scene = report.scene || {
+      available: typeof fusion.scene_fake_prob === "number",
+      scene_fake_prob: fusion.scene_fake_prob ?? null,
+      frames_analyzed: Array.isArray(fusion.scene_timeline) ? fusion.scene_timeline.length : 0,
+      flagged_scene_timestamps_sec: fusion.flagged_scene_timestamps_sec || [],
+      scene_timeline: fusion.scene_timeline || [],
+    };
     const audio = report.audio || { available: false, windows: 0, mean_prob: null, timeline: [] };
     const sig = statusRes.pqc_signature || null;
     const threshold = typeof fusion.threshold === "number" ? fusion.threshold : 0.5;
@@ -1070,7 +1276,7 @@
     els.statFilename.textContent = report.filename || "—";
     els.statFilename.title = report.filename || "";
 
-    // Vision modality card
+    // Face Deepfake card
     const vAvail = Boolean(vision.available && typeof vision.mean_prob === "number");
     const vFlagged = vAvail && vision.mean_prob >= threshold;
     els.visionStatusBadge.textContent = !vAvail ? "Unavailable" : vFlagged ? "Flagged" : "Clean";
@@ -1083,7 +1289,27 @@
     els.visionFlagCount.textContent = vAvail ? String(vFlags.length) : "N/A";
     renderFlagChips(els.visionFlagWrap, els.visionFlagChips, vFlags, false);
 
-    // Audio modality card
+    // Full-Frame AI (ConvNeXt-Tiny) card
+    const sProb = typeof fusion.scene_fake_prob === "number" ? fusion.scene_fake_prob : scene.scene_fake_prob;
+    const sAvail = typeof sProb === "number" && Number.isFinite(sProb);
+    const sFlagged = sAvail && sProb >= threshold;
+    const sFrames = Number(scene.frames_analyzed ?? (Array.isArray(fusion.scene_timeline) ? fusion.scene_timeline.length : 0));
+    els.sceneStatusBadge.textContent = !sAvail ? "Unavailable" : sFlagged ? "Flagged" : "Clean";
+    els.sceneStatusBadge.className = `status-badge ${!sAvail ? "is-na" : sFlagged ? "is-flagged" : "is-clean"}`;
+    renderGauge(els.sceneGauge, sProb, threshold, sAvail, "#2dd4bf");
+    els.sceneScoreLabel.textContent = sFrames === 1 ? "Image AI Prob" : "Top-30% AI Prob";
+    els.sceneScore.textContent = sAvail ? formatProb(sProb) : "N/A (no frames)";
+    els.sceneMax.textContent = typeof scene.max_prob === "number" ? formatProb(scene.max_prob) : (sAvail ? formatProb(sProb) : "N/A");
+    els.sceneCount.textContent = String(sFrames);
+    const sFlags = Array.isArray(fusion.flagged_scene_timestamps_sec)
+      ? fusion.flagged_scene_timestamps_sec
+      : Array.isArray(scene.flagged_scene_timestamps_sec)
+        ? scene.flagged_scene_timestamps_sec
+        : [];
+    els.sceneFlagCount.textContent = sAvail ? String(sFlags.length) : "N/A";
+    renderFlagChips(els.sceneFlagWrap, els.sceneFlagChips, sFlags, false);
+
+    // Audio Spoof card
     const aAvail = Boolean(audio.available && typeof audio.mean_prob === "number");
     const aFlagged = aAvail && audio.mean_prob >= threshold;
     els.audioStatusBadge.textContent = !aAvail ? "Unavailable" : aFlagged ? "Flagged" : "Clean";
@@ -1107,6 +1333,7 @@
     els.custodyReportId.title = reportId;
     els.custodySigBytes.textContent = formatExactBytes(sig?.signature_bytes ?? verification?.signature_bytes);
     els.custodyPubBytes.textContent = formatExactBytes(sig?.public_key_bytes ?? verification?.public_key_bytes);
+    els.custodyDbTag.textContent = isStandalone() ? "SQLite (WAL)" : "PostgreSQL";
     els.custodyCreatedAt.textContent = formatTimestamp(verification?.created_at);
     els.custodySha256.textContent = report.media_sha256 || verification?.media_sha256 || "—";
 
@@ -1129,7 +1356,6 @@
       els.sigHexDetails.hidden = true;
     }
 
-    // Export bundle & raw JSON
     state.lastBundle = {
       report,
       pqc_signature: sig,
@@ -1179,13 +1405,14 @@
       }
 
       const valid = Boolean(data.signature_valid);
+      const dbLabel = isStandalone() ? "SQLite" : "PostgreSQL";
       els.verifyStatusBanner.classList.toggle("is-invalid", !valid);
       els.verifyStatusIcon.innerHTML = valid
         ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9 12 2 2 4-4.2"/></svg>`
         : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.6v5.8c0 4.9 3.2 9.1 7.5 10.6 4.3-1.5 7.5-5.7 7.5-10.6V5.6L12 2.5Z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>`;
       els.verifyStatusTitle.textContent = valid ? "Signature Valid — Integrity Confirmed" : "Signature Invalid — Tampering Detected";
       els.verifyStatusDesc.textContent = valid
-        ? "Canonical PostgreSQL payload matches its stored NIST FIPS 204 ML-DSA-65 signature."
+        ? `Canonical ${dbLabel} payload matches its stored NIST FIPS 204 ML-DSA-65 signature.`
         : "The stored payload does not match the recorded ML-DSA-65 signature.";
       els.verifyVerdictBadge.textContent = data.verdict || "UNKNOWN";
       els.verifyVerdictBadge.dataset.verdict = data.verdict || "UNANALYZABLE";
@@ -1211,7 +1438,6 @@
     els.tabBtnAnalyze.addEventListener("click", () => switchTab("analyze"));
     els.tabBtnVerify.addEventListener("click", () => switchTab("verify"));
 
-    // Drop zone interactions
     els.dropZone.addEventListener("click", (ev) => {
       if (ev.target.closest("#clearFileBtn")) return;
       if (!state.isBusy) els.fileInput.click();
@@ -1257,7 +1483,6 @@
       state.isBusy = false;
       els.resultsSection.hidden = true;
       els.progressCard.hidden = true;
-      els.analyzeBtnLabel.textContent = "Run Forensic Analysis";
       els.clearFileBtn.disabled = false;
       resetFileSelection();
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1288,6 +1513,7 @@
 
     window.addEventListener("beforeunload", () => {
       stopTimers();
+      stopHealthPoll();
       revokePreviewUrl();
       destroyCharts();
     });

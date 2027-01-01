@@ -6,7 +6,7 @@ There are three ways to run Aegis depending on your setup:
 2. [Option 2: Single-Container Docker (`STANDALONE_MODE=1`)](#option-2-single-container-docker)
 3. [Option 3: Without Docker (Python 3.11 + FFmpeg)](#option-3-without-docker-python-311--ffmpeg)
 
-No API keys are required for any option. On first startup, Aegis automatically downloads the FP32 ONNX models (~409 MB total) from [`Neg4w4tt/aegis-forensics-models`](https://huggingface.co/Neg4w4tt/aegis-forensics-models) and caches them locally.
+No API keys are required for any option. On first startup, Aegis automatically downloads the 3 FP32 ONNX models (**~515 MB total**: Face `30.8 MB`, Full-Frame AI `106.20 MB`, Audio `378 MB`) from [`Neg4w4tt/aegis-forensics-models`](https://huggingface.co/Neg4w4tt/aegis-forensics-models) and caches them locally.
 
 > Want to understand what Aegis does and how it works? Read [README.md](./README.md).
 
@@ -80,8 +80,9 @@ docker run --rm -p 7860:7860 \
 Open **http://localhost:7860**.
 
 *Notes:*
-- Allocate at least **2–4 GB RAM** on cloud hosts for FP32 `Wav2Vec2-base` + MediaPipe inference.
-- In standalone mode, jobs execute sequentially on one embedded worker thread.
+- Allocate at least **2–4 GB RAM** on cloud hosts for FP32 `ConvNeXt-Tiny` + `Wav2Vec2-base` + MediaPipe inference.
+- **Run with a single worker (`--workers 1`, the default for `uvicorn`):** in standalone mode, the job queue, model-readiness state, and rate limiter live in process memory. Do not pass `--workers > 1` with `STANDALONE_MODE=1`.
+- Jobs execute sequentially on one embedded worker thread.
 
 ---
 
@@ -113,7 +114,7 @@ $env:MODEL_DIR="./aegis-data/models"
 $env:UPLOAD_DIR="./aegis-data/uploads"
 $env:KEY_DIR="./aegis-data/keys"
 
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 ### macOS / Linux (Bash)
@@ -130,10 +131,10 @@ DATABASE_URL="sqlite:///./aegis-data/aegis.db" \
 MODEL_DIR="./aegis-data/models" \
 UPLOAD_DIR="./aegis-data/uploads" \
 KEY_DIR="./aegis-data/keys" \
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-Open **http://127.0.0.1:8000**.
+Open **http://127.0.0.1:8000**. Keep **`--workers 1`** (the default) because standalone mode holds the job queue, model-readiness state, and in-memory rate limiter inside the single FastAPI process.
 
 `aegis-data/` and `.venv/` are already listed in `.gitignore`, so downloaded models, SQLite reports, and signing keys won't pollute git status.
 
@@ -164,17 +165,17 @@ Open **http://127.0.0.1:8000**.
 
 ## Quick Verification
 
-1. Visit `http://localhost:8000/v1/health` (or port `7860` in Option 2) — should return `{"status":"ok"}`.
-2. In the Web UI, the top-right badge should turn green (**Gateway Ready**).
-3. Drag and drop any `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.wav`, `.mp3`, `.flac`, or `.m4a` file under `50 MB` and click **Run Forensic Analysis**.
-4. After the 4-step pipeline finishes, inspect the verdict banner, Vision/Audio probability gauges, risk timeline charts, and the **Post-Quantum Chain of Custody** card.
+1. Visit `http://localhost:8000/v1/health` (or port `7860` in Option 2) — returns `{"status":"loading","models_ready":false,"loading_stage":"...","init_error":null}` while warming up, then `{"status":"ok","models_ready":true,"loading_stage":"Ready","init_error":null}` once all 3 models are loaded.
+2. In the Web UI, wait for the model-loading banner to complete until the top-right badge turns green (**Gateway Ready**).
+3. Drag and drop any `.jpg`, `.jpeg`, `.png`, `.webp`, `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.wav`, `.mp3`, `.flac`, or `.m4a` file under `50 MB` and click **Run Forensic Analysis**.
+4. After the 4-step pipeline finishes, inspect the verdict banner, **Face Deepfake** / **Full-Frame AI** / **Audio Spoof** gauges, overlaid visual & audio timelines, and the **Post-Quantum Chain of Custody** card.
 5. Click **Open in Verifier** (or switch to the **Verify Report ID** tab) to re-verify the report's `ML-DSA-65` signature live via `GET /v1/verify/{report_id}`.
 
 ---
 
 ## Troubleshooting
 
-- **First run feels slow or stuck on startup:** Aegis is downloading ~409 MB of FP32 ONNX weights from Hugging Face once. Subsequent restarts load from cache in seconds.
+- **First run feels slow or shows "Loading Models…":** Aegis is downloading ~515 MB of FP32 ONNX weights (3 models) from Hugging Face once. Subsequent restarts load from cache in seconds.
 - **`failed to connect to the docker API`:** Start Docker Desktop and wait until the engine reports running before invoking `docker compose up --build`.
 - **`Import "redis" could not be resolved` in your editor:** Expected if your editor is pointed at a global Python without `backend/requirements.txt` installed. Docker installs all dependencies inside the image.
 - **Dependency install fails on Python 3.13 / 3.14:** Recreate your virtual environment specifically with **Python 3.11** (`py -3.11` or `python3.11`).

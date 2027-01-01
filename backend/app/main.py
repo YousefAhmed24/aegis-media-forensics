@@ -18,7 +18,11 @@ from app.pqc_signer import verify_payload
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/uploads"))
-ALLOWED_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wav", ".mp3", ".flac", ".m4a"}
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+AUDIO_EXT = {".wav", ".mp3", ".flac", ".m4a"}
+ALLOWED_EXT = IMAGE_EXT | VIDEO_EXT | AUDIO_EXT
 QUEUE_NAME = "aegis:jobs"
 
 STANDALONE_MODE = os.getenv("STANDALONE_MODE", "0").lower() in {"1", "true", "yes"}
@@ -39,12 +43,44 @@ if not STANDALONE_MODE:
 
 rate_limiter = RateLimiter(max_requests=RATE_LIMIT_PER_MIN, window_sec=60, redis_client=r)
 
+# Real model readiness state (compose mode assumes worker container manages loading)
+_readiness_lock = threading.Lock()
+_models_ready = not STANDALONE_MODE
+_loading_stage = "Ready" if not STANDALONE_MODE else "Initializing forensics worker..."
+_init_error: str | None = None
+
 # Standalone single-container state (used only when STANDALONE_MODE=1)
 _standalone_lock = threading.Lock()
 _standalone_status: dict[str, tuple[float, dict]] = {}
 _standalone_queue: queue.Queue[dict] = queue.Queue(maxsize=MAX_QUEUE_DEPTH or 0)
 _worker_stop = threading.Event()
 _worker_thread: threading.Thread | None = None
+
+
+def _detect_media_type(ext: str) -> str:
+    if ext in IMAGE_EXT:
+        return "image"
+    if ext in AUDIO_EXT:
+        return "audio"
+    return "video"
+
+
+def _set_readiness(ready: bool, stage: str, error: str | None = None) -> None:
+    global _models_ready, _loading_stage, _init_error
+    with _readiness_lock:
+        _models_ready = ready
+        _loading_stage = stage
+        _init_error = error
+
+
+def _get_readiness() -> dict:
+    with _readiness_lock:
+        return {
+            "status": "ok" if _models_ready else "loading",
+            "models_ready": _models_ready,
+            "loading_stage": _loading_stage,
+            "init_error": _init_error,
+        }
 
 
 def _set_standalone_status(job_id: str, data: dict) -> None:
@@ -74,23 +110,36 @@ def _get_standalone_status(job_id: str) -> dict | None:
 
 
 def _standalone_worker_loop() -> None:
-    """Background daemon thread running the shared forensics pipeline in standalone mode."""
-    print("[standalone] Starting embedded forensics worker...")
+    """Background daemon thread loading all 3 models and running the shared pipeline."""
+    print("[standalone] Starting embedded 3-model forensics worker...")
     vision_engine = None
+    scene_engine = None
     audio_engine = None
     init_error: str | None = None
 
     try:
         from app.audio_engine import AudioEngine
-        from app.model_loader import ensure_models
+        from app.model_loader import get_audio_model_path, get_scene_model_path, get_vision_model_path
+        from app.scene_engine import SceneEngine
         from app.vision_engine import VisionEngine
 
-        vision_onnx, audio_onnx = ensure_models()
-        vision_engine = VisionEngine(vision_onnx)
-        audio_engine = AudioEngine(audio_onnx)
-        print("[standalone] Embedded worker ready.")
+        _set_readiness(False, "Downloading / loading Face model (1/3)...", None)
+        print("[standalone] Downloading / loading Face model (1/3)...")
+        vision_engine = VisionEngine(Path(get_vision_model_path()))
+
+        _set_readiness(False, "Downloading / loading Full-Frame AI model (2/3)...", None)
+        print("[standalone] Downloading / loading Full-Frame AI model (2/3)...")
+        scene_engine = SceneEngine(Path(get_scene_model_path()))
+
+        _set_readiness(False, "Downloading / loading Audio model (3/3)...", None)
+        print("[standalone] Downloading / loading Audio model (3/3)...")
+        audio_engine = AudioEngine(Path(get_audio_model_path()))
+
+        _set_readiness(True, "Ready", None)
+        print("[standalone] Embedded worker ready (3/3 models loaded).")
     except Exception as exc:
         init_error = f"Model initialization failed: {exc}"
+        _set_readiness(False, "Failed", init_error)
         print(f"[standalone] {init_error}")
 
     from app.worker import process_job
@@ -102,14 +151,13 @@ def _standalone_worker_loop() -> None:
             continue
         try:
             if init_error is not None:
-                fp = Path(job["file_path"])
-                fp.unlink(missing_ok=True)
+                Path(job["file_path"]).unlink(missing_ok=True)
                 _set_standalone_status(
                     job["job_id"],
                     {"job_id": job["job_id"], "status": "failed", "error": init_error},
                 )
             else:
-                process_job(job, vision_engine, audio_engine, _set_standalone_status)
+                process_job(job, vision_engine, scene_engine, audio_engine, _set_standalone_status)
         finally:
             _standalone_queue.task_done()
 
@@ -129,6 +177,7 @@ async def lifespan(_: FastAPI):
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
     if STANDALONE_MODE:
+        _set_readiness(False, "Initializing forensics worker...", None)
         _worker_stop.clear()
         _worker_thread = threading.Thread(target=_standalone_worker_loop, name="aegis-worker", daemon=True)
         _worker_thread.start()
@@ -137,7 +186,7 @@ async def lifespan(_: FastAPI):
         _worker_stop.set()
 
 
-app = FastAPI(title="Aegis Media Forensics Gateway", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Aegis Media Forensics Gateway", version="2.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -155,7 +204,7 @@ async def enforce_content_length_limit(request: Request, call_next):
 
 @app.get("/v1/health")
 def health():
-    return {"status": "ok"}
+    return _get_readiness()
 
 
 @app.get("/v1/limits")
@@ -175,6 +224,10 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
     if ext not in ALLOWED_EXT:
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext}")
 
+    readiness = _get_readiness()
+    if readiness["init_error"]:
+        raise HTTPException(status_code=503, detail=readiness["init_error"])
+
     client_ip = get_client_ip(request, trust_proxy_headers=TRUST_PROXY_HEADERS)
     allowed, retry_after = rate_limiter.check(client_ip)
     if not allowed:
@@ -191,6 +244,7 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
             headers={"Retry-After": "10"},
         )
 
+    media_type = _detect_media_type(ext)
     job_id = str(uuid.uuid4())
     dest = UPLOAD_DIR / f"{job_id}{ext}"
     media_sha256, _ = await stream_save_with_limit(file, dest, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB)
@@ -198,6 +252,7 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
     job = {
         "job_id": job_id,
         "filename": safe_filename,
+        "media_type": media_type,
         "file_path": str(dest),
         "media_sha256": media_sha256,
     }
