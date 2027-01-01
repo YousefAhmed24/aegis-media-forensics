@@ -1,0 +1,64 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aegis
+      POSTGRES_PASSWORD: aegis_dev_password
+      POSTGRES_DB: aegis_forensics
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U aegis -d aegis_forensics" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://aegis:aegis_dev_password@postgres:5432/aegis_forensics
+      HF_MODEL_REPO: Neg4w4tt/aegis-forensics-models
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - model_cache:/models
+      - upload_data:/uploads
+      - pqc_keys:/keys
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: [ "python", "-m", "app.worker" ]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://aegis:aegis_dev_password@postgres:5432/aegis_forensics
+      HF_MODEL_REPO: Neg4w4tt/aegis-forensics-models
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - model_cache:/models
+      - upload_data:/uploads
+      - pqc_keys:/keys
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+volumes:
+  model_cache:
+  upload_data:
+  pqc_keys:
+  pg_data:
