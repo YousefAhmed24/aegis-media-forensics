@@ -91,22 +91,28 @@ Open **http://localhost:7860**.
 Use this if you don't want to install Docker. Runs in `STANDALONE_MODE=1` with SQLite and the embedded worker thread.
 
 ### Prerequisites
-- **Python 3.11** (required — pinned packages such as `mediapipe==0.10.18` and `numpy<2.0.0` are built for Python 3.11, not 3.13/3.14)
-- **`ffmpeg`** available on your `PATH`:
-  - **Windows:** `winget install Gyan.FFmpeg`
+- **Python 3.11** (required — pinned packages such as `mediapipe==0.10.18` and `numpy<2.0.0` are built for Python 3.11, not 3.13/3.14). *If you only have Python 3.13/3.14 installed, use the `uv` command below — it downloads Python 3.11 automatically without touching your system Python.*
+- **`ffmpeg`** available on your `PATH` *(required for video & audio analysis; image uploads `.jpg`/`.jpeg`/`.png`/`.webp` work even without `ffmpeg`)*:
+  - **Windows:** `winget install Gyan.FFmpeg` *(then open a new terminal so `PATH` refreshes)*
   - **macOS:** `brew install ffmpeg`
   - **Ubuntu / Debian:** `sudo apt update && sudo apt install -y ffmpeg libsndfile1`
 
-*(Verify both with `python3.11 --version` or `py -3.11 --version` and `ffmpeg -version`.)*
+*(Verify with `ffmpeg -version`, and either `uv --version` or `py -3.11 --version` / `python3.11 --version`.)*
 
 ### Windows (PowerShell)
 ```powershell
 git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
 cd aegis-media-forensics\backend
 
-py -3.11 -m venv .venv
+# Option A (easiest if Python 3.11 isn't installed — auto-fetches Python 3.11):
+uv venv --python 3.11 .venv
+uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+
+# Option B (if Python 3.11 is already installed):
+# py -3.11 -m venv .venv
+# .\.venv\Scripts\Activate.ps1
+# pip install -r requirements.txt
 
 $env:STANDALONE_MODE="1"
 $env:DATABASE_URL="sqlite:///./aegis-data/aegis.db"
@@ -122,9 +128,15 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 git clone https://github.com/YousefAhmed24/aegis-media-forensics.git
 cd aegis-media-forensics/backend
 
-python3.11 -m venv .venv
+# Option A (auto-fetches Python 3.11 via uv):
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
 source .venv/bin/activate
-pip install -r requirements.txt
+
+# Option B (if Python 3.11 is already installed):
+# python3.11 -m venv .venv
+# source .venv/bin/activate
+# pip install -r requirements.txt
 
 STANDALONE_MODE=1 \
 DATABASE_URL="sqlite:///./aegis-data/aegis.db" \
@@ -178,6 +190,6 @@ Open **http://127.0.0.1:8000**. Keep **`--workers 1`** (the default) because sta
 - **First run feels slow or shows "Loading Models…":** Aegis is downloading ~515 MB of FP32 ONNX weights (3 models) from Hugging Face once. Subsequent restarts load from cache in seconds.
 - **`failed to connect to the docker API`:** Start Docker Desktop and wait until the engine reports running before invoking `docker compose up --build`.
 - **`Import "redis" could not be resolved` in your editor:** Expected if your editor is pointed at a global Python without `backend/requirements.txt` installed. Docker installs all dependencies inside the image.
-- **Dependency install fails on Python 3.13 / 3.14:** Recreate your virtual environment specifically with **Python 3.11** (`py -3.11` or `python3.11`).
-- **Audio/video fails with `ffmpeg` not found (Option 3):** Confirm `ffmpeg -version` works in the same terminal window where you launch `uvicorn`.
+- **Dependency install fails or `py -3.11` reports "No suitable Python runtime found":** You likely only have Python 3.13/3.14 installed. Either install Python 3.11 or use `uv venv --python 3.11 .venv` (Option A above), which downloads Python 3.11 automatically.
+- **Audio/video fails with `ffmpeg is not installed or not on PATH` (Option 3):** Install `ffmpeg` (e.g. `winget install Gyan.FFmpeg` on Windows), open a **new** terminal so `PATH` updates, and confirm `ffmpeg -version` works before launching `uvicorn`. *(Image uploads `.jpg`/`.jpeg`/`.png`/`.webp` still work without `ffmpeg`.)*
 - **Upload returns `413`, `429`, or `503`:** You hit `MAX_UPLOAD_MB` (default `50 MB`), `RATE_LIMIT_PER_MIN` (default `10/min`), or `MAX_QUEUE_DEPTH` (default `20`). Adjust the corresponding env var if needed.

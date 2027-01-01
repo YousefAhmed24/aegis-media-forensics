@@ -7,14 +7,19 @@ def demux_media(input_path: Path, work_dir: Path, fps: float = 2.0) -> tuple[lis
     frames_dir.mkdir(parents=True, exist_ok=True)
 
     # Extract video frames (silently skips if audio-only file)
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-loglevel", "error", "-i", str(input_path),
-            "-vf", f"fps={fps}", "-q:v", "2", str(frames_dir / "frame_%05d.jpg"),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error", "-i", str(input_path),
+                "-vf", f"fps={fps}", "-q:v", "2", str(frames_dir / "frame_%05d.jpg"),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "ffmpeg is not installed or not on PATH. Install ffmpeg (see HOW_TO_RUN.md) to analyze video or audio files."
+        ) from exc
     frame_paths = sorted(frames_dir.glob("frame_*.jpg"))
     timestamped_frames = [(round(i / fps, 2), fp) for i, fp in enumerate(frame_paths)]
 
